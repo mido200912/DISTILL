@@ -224,3 +224,20 @@ Note on mapping between AI JSON and SQLite `tasks.block_type`:
   - Animated SVG progress ring via `Animated.createAnimatedComponent(Circle)` + `useAnimatedProps`.
   - Pure state machine in `src/features/planner/planner-logic.ts` supporting Pomodoro (`25/5`, `50/10`) and Stopwatch modes, tabular numerals (`fontVariant: ['tabular-nums']`), `expo-haptics`, Focus Shield lock sync, and SQLite task/time-block persistence on completion.
 
+---
+
+## 7. Phase 3 Multilingual Voice-to-Plan AI Engine (Implemented)
+- **Audio Capture (`src/features/voice/audio-recorder.ts`):**
+  - Verified SDK 58 `expo-audio@~58.0.12` profile: `16kHz`, `1` channel (Mono), `.m4a` AAC `32kbps`, `isMeteringEnabled: true`, Android `voice_recognition` source, `MAX_RECORDING_SECONDS = 180`.
+  - Immediate temporary file deletion via SDK 58 `expo-file-system` `File` class (`deleteTemporaryAudioFile`) inside `finally` blocks on transcription success, failure, cancel, and screen unmount.
+- **Groq Whisper STT (`src/features/voice/groq-stt.ts`):**
+  - HTTPS-only (`assertHttpsUrl`), `whisper-large-v3-turbo` with automatic fallback to `whisper-large-v3` on transient failures (`429`, `5xx`, `TIMEOUT`, network), auto language detection + script-aware `detectLanguageFromTranscript` (`ar` | `en` | `mixed`), `30s` `AbortController` timeout.
+- **Planner LLM Gateway (`src/features/voice/planner-gateway.ts`):**
+  - Modular `Groq` (`llama-3.3-70b-versatile`) + `OpenRouter` (`openai/gpt-4o-mini`, configurable) gateway with automatic secondary-provider fallback when both keys exist in `expo-secure-store`.
+  - Injects local time (`HH:mm`), `date_iso`, wake/sleep window, existing tasks/blocks, and exact remaining capacity before the 20% Buffer ceiling.
+  - Prompt-injection boundary wraps spoken text in `<USER_TRANSCRIPT>...</USER_TRANSCRIPT>` with tag-stripping sanitization.
+  - Strict `VoicePlanSchema` (Zod v4) validation with **1 automatic repair retry** returning exact Zod issue paths before failing gracefully.
+- **Voice Studio & AI Settings (`src/app/voice.tsx`, `src/features/voice/components/*`):**
+  - Reanimated `WaveformVisualizer` (`scaleY` on UI thread), `Type Instead` offline/quiet fallback, editable RTL/LTR transcript card, Frosted-Glass `PlanPreviewSheet` with inline edits & projected 20% Buffer check, and masked `AISettingsSheet` storing keys strictly in `expo-secure-store` (zero plaintext readback or MMKV/SQLite persistence).
+
+

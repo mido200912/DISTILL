@@ -40,7 +40,11 @@ export interface VoicePlanState {
   setTranscript: (raw: string, detectedLanguage?: DetectedLanguage | null) => void;
   setEditableTranscript: (text: string) => void;
   setDraftPlan: (plan: unknown) => { ok: true; plan: VoicePlan } | { ok: false; error: string };
-  applyDraftPlan: (dateIso?: string) => Promise<boolean>;
+  updateDraftPlan: (updater: (current: VoicePlan) => VoicePlan) => boolean;
+  applyDraftPlan: (
+    dateIso?: string,
+    options?: { applyLockWindow?: boolean },
+  ) => Promise<boolean>;
   resetDraft: () => void;
 }
 
@@ -107,7 +111,22 @@ export const useVoicePlanStore = create<VoicePlanState>((set, get) => ({
     return { ok: true, plan };
   },
 
-  applyDraftPlan: async (dateIso = getTodayIso()) => {
+  updateDraftPlan: (updater) => {
+    const current = get().draftPlan;
+    if (!current) {
+      return false;
+    }
+    const nextCandidate = updater(current);
+    const parsed = VoicePlanSchema.safeParse(nextCandidate);
+    if (!parsed.success) {
+      return false;
+    }
+    set({ draftPlan: parsed.data, errorMessage: null });
+    return true;
+  },
+
+  applyDraftPlan: async (dateIso = getTodayIso(), options) => {
+    const applyLockWindow = options?.applyLockWindow ?? true;
     const { draftPlan, activeSessionId } = get();
     if (!draftPlan) {
       return false;
@@ -197,13 +216,17 @@ export const useVoicePlanStore = create<VoicePlanState>((set, get) => ({
     }
 
     // 4. Sync recommended lock window to Android SharedPreferences via Shield Store
-    const lockEndMin = parseHHMMToMinutes(draftPlan.recommended_lock_window.end);
-    const lockEndDate = new Date();
-    lockEndDate.setHours(Math.floor(lockEndMin / 60), lockEndMin % 60, 0, 0);
-    if (lockEndDate.getTime() > Date.now()) {
-      await shieldStore.setFocusLock(lockEndDate.getTime());
-    } else {
-      await shieldStore.syncToNative();
+    if (applyLockWindow) {
+      const lockEndMin = parseHHMMToMinutes(
+        draftPlan.recommended_lock_window.end,
+      );
+      const lockEndDate = new Date();
+      lockEndDate.setHours(Math.floor(lockEndMin / 60), lockEndMin % 60, 0, 0);
+      if (lockEndDate.getTime() > Date.now()) {
+        await shieldStore.setFocusLock(lockEndDate.getTime());
+      } else {
+        await shieldStore.syncToNative();
+      }
     }
 
     if (activeSessionId) {

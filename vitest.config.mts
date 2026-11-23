@@ -18,6 +18,11 @@ export default defineConfig({
         rootDir,
         'src/test/shims/expo-secure-store.ts',
       ),
+      'expo-audio': path.resolve(rootDir, 'src/test/shims/expo-audio.ts'),
+      'expo-file-system': path.resolve(
+        rootDir,
+        'src/test/shims/expo-file-system.ts',
+      ),
     },
   },
   test: {
