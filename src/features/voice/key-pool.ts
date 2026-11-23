@@ -43,7 +43,19 @@ export interface PoolReadinessSummary {
   slots: KeySlotHealth[];
 }
 
-export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+function resolveDefaultRateLimitCooldownMs(): number {
+  const raw = process.env.EXPO_PUBLIC_KEY_COOLDOWN_MS?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 1_000) {
+      return Math.round(parsed);
+    }
+  }
+  return 60_000;
+}
+
+export const DEFAULT_RATE_LIMIT_COOLDOWN_MS =
+  resolveDefaultRateLimitCooldownMs();
 export const QUOTA_EXHAUSTED_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 function getPoolHealthKVKey(provider: ProviderPoolId) {

@@ -1,6 +1,7 @@
 export * from './schema';
 export * from './errors';
 export * from './key-pool';
+export * from './dev-env-bootstrap';
 export * from './audio-recorder';
 export * from './groq-stt';
 export * from './planner-gateway';

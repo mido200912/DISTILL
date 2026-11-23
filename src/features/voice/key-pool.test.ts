@@ -18,7 +18,11 @@ import {
 } from './key-pool';
 import { transcribeAudioWithGroq } from './groq-stt';
 import { setAudioFileDeleter } from './audio-recorder';
-import { generateStructuredVoicePlan } from './planner-gateway';
+import {
+  DEFAULT_OPENROUTER_PRIMARY_MODEL,
+  generateStructuredVoicePlan,
+} from './planner-gateway';
+import { seedLocalDevKeyPoolsFromEnv } from './dev-env-bootstrap';
 
 const VALID_PLAN_OBJ = {
   detected_language: 'mixed' as const,
@@ -371,5 +375,46 @@ describe('Phase 3.5: 5-Key SecureStore Pool, Legacy Migration & ApiKeyPoolManage
     // STT MUST NOT touch OpenRouter endpoint, and temp audio file is still deleted!
     expect(sttFetch).not.toHaveBeenCalled();
     expect(deletedUris).toEqual(['file:///cache/sep.m4a']);
+  });
+
+  it('seeds 5 OpenRouter keys + 1 Groq key in dev without overwriting user keys or running in prod', async () => {
+    expect(DEFAULT_OPENROUTER_PRIMARY_MODEL).toBe(
+      'nvidia/nemotron-3.5-lightning:free',
+    );
+
+    const mockSeeds = {
+      groq: ['gsk_dev_1', undefined, undefined, undefined, undefined],
+      openrouter: [
+        'sk-or-dev-1',
+        'sk-or-dev-2',
+        'sk-or-dev-3',
+        'sk-or-dev-4',
+        'sk-or-dev-5',
+      ],
+    };
+
+    // Never runs when isDev is false (production release builds)
+    const prodRes = await seedLocalDevKeyPoolsFromEnv({
+      isDev: false,
+      seeds: mockSeeds,
+    });
+    expect(prodRes).toEqual({ groqSeeded: 0, openrouterSeeded: 0 });
+
+    // Pre-set slot 0 with a user-chosen key — seeder must NOT overwrite it
+    await setProviderKeySlot('openrouter', 0, 'sk-or-user-custom-0');
+
+    const devRes = await seedLocalDevKeyPoolsFromEnv({
+      isDev: true,
+      seeds: mockSeeds,
+    });
+    expect(devRes).toEqual({ groqSeeded: 1, openrouterSeeded: 4 });
+
+    const orPool = await getProviderKeyPool('openrouter');
+    expect(orPool[0]).toBe('sk-or-user-custom-0');
+    expect(orPool[4]).toBe('sk-or-dev-5');
+
+    const groqPool = await getProviderKeyPool('groq');
+    expect(groqPool[0]).toBe('gsk_dev_1');
+    expect(groqPool.slice(1)).toEqual([null, null, null, null]);
   });
 });

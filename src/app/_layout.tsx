@@ -19,6 +19,7 @@ import {
   Cairo_700Bold,
 } from '@expo-google-fonts/cairo';
 import { getDatabase } from '@/data/db';
+import { seedLocalDevKeyPoolsFromEnv } from '@/features/voice/dev-env-bootstrap';
 import {
   useShieldStore,
   useTaskStore,
@@ -57,6 +58,7 @@ export default function RootLayout() {
     useTimelineStore.getState().hydrateSchedule(today);
     useShieldStore.getState().hydrateShield();
     useVoicePlanStore.getState().hydrateSessions();
+    seedLocalDevKeyPoolsFromEnv().catch(() => {});
 
     setHydrated(true);
   }, [systemScheme]);

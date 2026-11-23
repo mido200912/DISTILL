@@ -19,15 +19,30 @@ import { VoicePlanSchema, type VoicePlan } from './schema';
  * multilingual response generation, structured 1+2 planning, and Zod repair.
  * Groq is strictly reserved for Whisper Speech-to-Text.
  */
+export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_CHAT_ENDPOINT =
   'https://openrouter.ai/api/v1/chat/completions';
 
-export const DEFAULT_OPENROUTER_PRIMARY_MODEL = 'openai/gpt-4o-mini';
+export const DEFAULT_OPENROUTER_PRIMARY_MODEL =
+  'nvidia/nemotron-3.5-lightning:free';
 export const DEFAULT_OPENROUTER_FALLBACK_MODELS: readonly string[] = [
   'google/gemini-2.0-flash-001',
-  'meta-llama/llama-3.3-70b-instruct',
+  'openai/gpt-4o-mini',
 ];
 export const DEFAULT_LLM_TIMEOUT_MS = 30_000;
+
+export function getOpenRouterChatEndpoint(): string {
+  const envBase = process.env.EXPO_PUBLIC_OPENROUTER_BASE_URL?.trim();
+  if (!envBase) {
+    return OPENROUTER_CHAT_ENDPOINT;
+  }
+  const normalized = envBase.replace(/\/+$/, '');
+  const full = normalized.endsWith('/chat/completions')
+    ? normalized
+    : `${normalized}/chat/completions`;
+  assertHttpsUrl(full);
+  return full;
+}
 
 const SAFE_MODEL_ID_REGEX = /^[A-Za-z0-9._:/-]{3,100}$/;
 
@@ -67,6 +82,10 @@ export function getOpenRouterPrimaryModel(): string {
     kv.getString(KV_KEYS.AI_MODEL)?.trim();
   if (saved && SAFE_MODEL_ID_REGEX.test(saved)) {
     return saved;
+  }
+  const envModel = process.env.EXPO_PUBLIC_OPENROUTER_MODEL?.trim();
+  if (envModel && SAFE_MODEL_ID_REGEX.test(envModel)) {
+    return envModel;
   }
   return DEFAULT_OPENROUTER_PRIMARY_MODEL;
 }
@@ -267,14 +286,15 @@ async function callOpenRouter(params: {
   fetchImpl: typeof fetch;
   nowMs: number;
 }): Promise<string> {
-  assertHttpsUrl(OPENROUTER_CHAT_ENDPOINT);
+  const endpoint = getOpenRouterChatEndpoint();
+  assertHttpsUrl(endpoint);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
 
   let response: Response;
   try {
-    response = await params.fetchImpl(OPENROUTER_CHAT_ENDPOINT, {
+    response = await params.fetchImpl(endpoint, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${params.apiKey}`,
