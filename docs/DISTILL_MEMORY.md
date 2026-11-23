@@ -205,3 +205,22 @@ Note on mapping between AI JSON and SQLite `tasks.block_type`:
 - `'deep_work'` -> `'deep'`
 - `'shallow_work'` -> `'shallow'`
 - Max 2 `secondary_tasks` enforced both by Zod schema (`.max(2)`) and `useTaskStore`.
+
+---
+
+## 6. Phase 2 UI & Animation Decisions (Implemented)
+- **Motion Discipline (`expo-animation` + `emil-design-eng`):**
+  - Reanimated 4.7.1 shared values use React Compiler-safe `.get()` / `.set()` everywhere.
+  - Press feedback uses `PressableScale` (`scale(0.97)` over `120ms` with `Easing.bezier(0.23, 1, 0.32, 1)`, respecting `useReducedMotion()`). Full-width list rows highlight background instead of scaling.
+  - Tab switching uses `animation: 'none'` (tabs are peers, not hierarchy).
+  - Frosted-Glass Bottom Sheet (`TaskEditorSheet`) uses static `BlurView` (`intensity={42}`, `tint={mode}`) layered with `colors.bg.glass` and animates container opacity + spring `translateY` (never `BlurView` intensity, never `scale(0)`).
+  - Backlog Drawer animates chevron rotation on UI thread + `LinearTransition` / `FadeIn` / `FadeOut` with `ReduceMotion.System`.
+- **1+2 Dashboard & 3-Block Timeline (`src/app/(tabs)/index.tsx` + `src/features/planner/`):**
+  - `buildDailyTimelineSummary()` combines persisted `time_blocks` with unlinked active (`highlight` + `secondary`) tasks without double-counting linked tasks and excluding `backlog`/`buffer` blocks from work totals.
+  - Inline Wake/Sleep editor (`HH:mm`) updates `useTimelineStore` and triggers immediate `useShieldStore.syncToNative()`.
+  - Global `FloatingVoiceButton` (`accent.ai`) mounted in `src/app/(tabs)/_layout.tsx` with RTL-aware corner placement, routing to `/voice`.
+- **OLED Focus Timer (`src/app/focus.tsx`):**
+  - Strictly OLED `#0A0A0A` canvas regardless of light/dark preference to eliminate visual distraction.
+  - Animated SVG progress ring via `Animated.createAnimatedComponent(Circle)` + `useAnimatedProps`.
+  - Pure state machine in `src/features/planner/planner-logic.ts` supporting Pomodoro (`25/5`, `50/10`) and Stopwatch modes, tabular numerals (`fontVariant: ['tabular-nums']`), `expo-haptics`, Focus Shield lock sync, and SQLite task/time-block persistence on completion.
+
