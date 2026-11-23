@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -10,24 +10,34 @@ import {
   View,
 } from 'react-native';
 import { BlurView } from 'expo-blur';
+import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyRound, ShieldCheck, X } from 'lucide-react-native';
+import { Check, KeyRound, RotateCcw, Trash2, X } from 'lucide-react-native';
 import { PressableScale } from '@/components/pressable-scale';
 import { ThemedText } from '@/components/themed-text';
 import {
-  deleteSecret,
-  hasSecret,
-  SECURE_KEYS,
-  setSecret,
+  clearProviderKeySlot,
+  getMaskedKeySummaries,
+  KEY_SLOT_INDICES,
+  setProviderKeySlot,
+  type KeySlotIndex,
+  type MaskedKeySlotSummary,
+  type ProviderPoolId,
 } from '@/data/storage/secure-store';
 import { getVoiceCopy } from '@/features/voice/copy';
 import {
-  DEFAULT_OPENROUTER_PLANNER_MODEL,
-  getOpenRouterModel,
-  getPreferredAIProvider,
-  setOpenRouterModel,
-  setPreferredAIProvider,
-  type AIProviderId,
+  getPoolReadiness,
+  markSlotUpdated,
+  resetPoolHealth,
+  type KeySlotHealth,
+  type PoolReadinessSummary,
+} from '@/features/voice/key-pool';
+import {
+  DEFAULT_OPENROUTER_PRIMARY_MODEL,
+  getOpenRouterFallbackModels,
+  getOpenRouterPrimaryModel,
+  setOpenRouterFallbackModels,
+  setOpenRouterPrimaryModel,
 } from '@/features/voice/planner-gateway';
 import { useThemeStore } from '@/stores/use-theme-store';
 import { getRowDirection, RADIUS, SPACING } from '@/theme';
@@ -37,69 +47,148 @@ export interface AISettingsSheetProps {
   onClose: () => void;
 }
 
+const EMPTY_DRAFTS: Record<KeySlotIndex, string> = {
+  0: '',
+  1: '',
+  2: '',
+  3: '',
+  4: '',
+};
+
 export function AISettingsSheet({ visible, onClose }: AISettingsSheetProps) {
   const insets = useSafeAreaInsets();
   const { colors, mode, isRTL, language } = useThemeStore();
   const copy = getVoiceCopy(language);
   const rowDir = getRowDirection(isRTL);
 
-  const [provider, setProvider] = useState<AIProviderId>('groq');
-  const [hasGroqKey, setHasGroqKey] = useState(false);
-  const [hasOpenRouterKey, setHasOpenRouterKey] = useState(false);
-  const [groqDraft, setGroqDraft] = useState('');
-  const [openRouterDraft, setOpenRouterDraft] = useState('');
-  const [modelDraft, setModelDraft] = useState(DEFAULT_OPENROUTER_PLANNER_MODEL);
-  const [saving, setSaving] = useState(false);
+  const [activeTab, setActiveTab] = useState<ProviderPoolId>('groq');
+  const [summaries, setSummaries] = useState<
+    Record<ProviderPoolId, MaskedKeySlotSummary[]>
+  >({ groq: [], openrouter: [] });
+  const [readiness, setReadiness] = useState<
+    Record<ProviderPoolId, PoolReadinessSummary | null>
+  >({ groq: null, openrouter: null });
+  const [drafts, setDrafts] = useState<
+    Record<ProviderPoolId, Record<KeySlotIndex, string>>
+  >({
+    groq: { ...EMPTY_DRAFTS },
+    openrouter: { ...EMPTY_DRAFTS },
+  });
+
+  const [primaryModelDraft, setPrimaryModelDraft] = useState(
+    DEFAULT_OPENROUTER_PRIMARY_MODEL,
+  );
+  const [fallbackModelsDraft, setFallbackModelsDraft] = useState('');
+
+  const refreshPools = useCallback(async () => {
+    const [groqSum, orSum, groqReady, orReady] = await Promise.all([
+      getMaskedKeySummaries('groq'),
+      getMaskedKeySummaries('openrouter'),
+      getPoolReadiness('groq'),
+      getPoolReadiness('openrouter'),
+    ]);
+    setSummaries({ groq: groqSum, openrouter: orSum });
+    setReadiness({ groq: groqReady, openrouter: orReady });
+  }, []);
 
   useEffect(() => {
     if (!visible) return;
-    setProvider(getPreferredAIProvider());
-    setModelDraft(getOpenRouterModel());
-    setGroqDraft('');
-    setOpenRouterDraft('');
-    Promise.all([
-      hasSecret(SECURE_KEYS.GROQ_API_KEY),
-      hasSecret(SECURE_KEYS.OPENROUTER_API_KEY),
-    ])
-      .then(([g, o]) => {
-        setHasGroqKey(g);
-        setHasOpenRouterKey(o);
-      })
-      .catch(() => {});
-  }, [visible]);
+    setDrafts({
+      groq: { ...EMPTY_DRAFTS },
+      openrouter: { ...EMPTY_DRAFTS },
+    });
+    setPrimaryModelDraft(getOpenRouterPrimaryModel());
+    setFallbackModelsDraft(getOpenRouterFallbackModels().join(', '));
+    refreshPools().catch(() => {});
+  }, [visible, refreshPools]);
 
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      setPreferredAIProvider(provider);
-      setOpenRouterModel(modelDraft);
+  const handleSaveSlot = async (
+    provider: ProviderPoolId,
+    slotIndex: KeySlotIndex,
+  ) => {
+    const val = drafts[provider][slotIndex].trim();
+    if (!val) return;
 
-      if (groqDraft.trim().length > 0) {
-        await setSecret(SECURE_KEYS.GROQ_API_KEY, groqDraft.trim());
-        setHasGroqKey(true);
-      }
-      if (openRouterDraft.trim().length > 0) {
-        await setSecret(SECURE_KEYS.OPENROUTER_API_KEY, openRouterDraft.trim());
-        setHasOpenRouterKey(true);
-      }
-      setGroqDraft('');
-      setOpenRouterDraft('');
-      onClose();
-    } finally {
-      setSaving(false);
+    await setProviderKeySlot(provider, slotIndex, val);
+    markSlotUpdated(provider, slotIndex, true);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+      () => {},
+    );
+    setDrafts((prev) => ({
+      ...prev,
+      [provider]: { ...prev[provider], [slotIndex]: '' },
+    }));
+    await refreshPools();
+  };
+
+  const handleClearSlot = async (
+    provider: ProviderPoolId,
+    slotIndex: KeySlotIndex,
+  ) => {
+    await clearProviderKeySlot(provider, slotIndex);
+    markSlotUpdated(provider, slotIndex, false);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setDrafts((prev) => ({
+      ...prev,
+      [provider]: { ...prev[provider], [slotIndex]: '' },
+    }));
+    await refreshPools();
+  };
+
+  const handleResetPool = async () => {
+    await resetPoolHealth(activeTab);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    await refreshPools();
+  };
+
+  const handleSaveModels = () => {
+    setOpenRouterPrimaryModel(primaryModelDraft);
+    const list = fallbackModelsDraft
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    setOpenRouterFallbackModels(list);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+      () => {},
+    );
+  };
+
+  const activeReadiness = readiness[activeTab];
+  const activeSummaries = summaries[activeTab];
+
+  const resolveStatusDisplay = (
+    slotHealth: KeySlotHealth | undefined,
+    isActiveSlot: boolean,
+  ): { label: string; color: string } => {
+    const status = slotHealth?.status ?? 'empty';
+    switch (status) {
+      case 'healthy':
+        return {
+          label: isActiveSlot ? copy.statusActive : copy.statusReady,
+          color: colors.status.success,
+        };
+      case 'rate_limited':
+        return {
+          label: copy.statusCooldown,
+          color: colors.status.warning,
+        };
+      case 'exhausted':
+        return {
+          label: copy.statusExhausted,
+          color: colors.status.danger,
+        };
+      case 'invalid':
+        return {
+          label: copy.statusInvalid,
+          color: colors.status.danger,
+        };
+      case 'empty':
+      default:
+        return {
+          label: copy.statusEmpty,
+          color: colors.text.muted,
+        };
     }
-  };
-
-  const handleClearGroq = async () => {
-    await deleteSecret(SECURE_KEYS.GROQ_API_KEY);
-    setHasGroqKey(false);
-    setGroqDraft('');
-  };
-
-  const handleClearOpenRouter = async () => {
-    await deleteSecret(SECURE_KEYS.OPENROUTER_API_KEY);
-    setHasOpenRouterKey(false);
-    setOpenRouterDraft('');
   };
 
   return (
@@ -137,6 +226,7 @@ export function AISettingsSheet({ visible, onClose }: AISettingsSheetProps) {
               ]}
             />
 
+            {/* Header */}
             <View style={[styles.header, { flexDirection: rowDir }]}>
               <View style={[styles.titleGroup, { flexDirection: rowDir }]}>
                 <KeyRound color={colors.accent.ai} size={18} strokeWidth={2} />
@@ -151,189 +241,322 @@ export function AISettingsSheet({ visible, onClose }: AISettingsSheetProps) {
               </PressableScale>
             </View>
 
+            {/* 2 Segmented Provider Tabs */}
+            <View style={styles.tabWrap}>
+              <View
+                style={[
+                  styles.tabsContainer,
+                  {
+                    backgroundColor: colors.bg.surface,
+                    borderColor: colors.border.subtle,
+                    flexDirection: rowDir,
+                  },
+                ]}
+              >
+                {(
+                  [
+                    { id: 'groq', label: copy.tabGroqStt },
+                    { id: 'openrouter', label: copy.tabOpenRouterLlm },
+                  ] as const
+                ).map((tab) => {
+                  const selected = activeTab === tab.id;
+                  const count = readiness[tab.id]?.readyCount ?? 0;
+                  return (
+                    <PressableScale
+                      key={tab.id}
+                      testID={`ai-settings-tab-${tab.id}`}
+                      haptic="selection"
+                      onPress={() => setActiveTab(tab.id)}
+                      style={[
+                        styles.tabBtn,
+                        {
+                          backgroundColor: selected
+                            ? colors.accent.ai
+                            : 'transparent',
+                        },
+                      ]}
+                    >
+                      <ThemedText
+                        variant="caption"
+                        style={{
+                          color: selected ? '#FFFFFF' : colors.text.secondary,
+                        }}
+                      >
+                        {tab.label} ({count}/5)
+                      </ThemedText>
+                    </PressableScale>
+                  );
+                })}
+              </View>
+            </View>
+
             <ScrollView
               keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.body}
             >
-              {/* Primary Provider Selector */}
-              <View style={styles.field}>
-                <ThemedText
-                  variant="caption"
-                  colorRole="secondary"
-                  style={{ textAlign: isRTL ? 'right' : 'left' }}
-                >
-                  {copy.primaryProviderLabel}
-                </ThemedText>
-                <View style={[styles.segmentRow, { flexDirection: rowDir }]}>
-                  {(['groq', 'openrouter'] as const).map((id) => {
-                    const selected = provider === id;
-                    return (
-                      <PressableScale
-                        key={id}
-                        haptic="selection"
-                        onPress={() => setProvider(id)}
-                        style={[
-                          styles.segmentBtn,
-                          {
-                            backgroundColor: selected
-                              ? colors.accent.ai
-                              : colors.bg.elevated,
-                            borderColor: selected
-                              ? colors.accent.ai
-                              : colors.border.subtle,
-                          },
-                        ]}
-                      >
-                        <ThemedText
-                          variant="subhead"
-                          style={{
-                            color: selected ? '#FFFFFF' : colors.text.secondary,
-                          }}
-                        >
-                          {id === 'groq' ? 'Groq' : 'OpenRouter'}
-                        </ThemedText>
-                      </PressableScale>
-                    );
-                  })}
-                </View>
-              </View>
-
-              {/* Groq API Key (masked, SecureStore only) */}
-              <View style={styles.field}>
-                <View style={[styles.labelRow, { flexDirection: rowDir }]}>
-                  <ThemedText variant="caption" colorRole="secondary">
-                    {copy.groqKeyLabel}
-                  </ThemedText>
-                  <View style={[styles.badgeRow, { flexDirection: rowDir }]}>
-                    {hasGroqKey ? (
-                      <>
-                        <ShieldCheck color={colors.status.success} size={13} />
-                        <ThemedText variant="caption" colorRole="success">
-                          {copy.configuredBadge}
-                        </ThemedText>
-                        <PressableScale
-                          haptic="selection"
-                          onPress={handleClearGroq}
-                        >
-                          <ThemedText variant="caption" colorRole="danger">
-                            {copy.clearKey}
-                          </ThemedText>
-                        </PressableScale>
-                      </>
-                    ) : (
-                      <ThemedText variant="caption" colorRole="muted">
-                        {copy.notSetBadge}
-                      </ThemedText>
-                    )}
-                  </View>
-                </View>
-
-                <TextInput
-                  testID="groq-key-input"
-                  value={groqDraft}
-                  onChangeText={setGroqDraft}
-                  placeholder={copy.keyPlaceholder}
-                  placeholderTextColor={colors.text.muted}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: colors.bg.elevated,
-                      borderColor: colors.border.subtle,
-                      color: colors.text.primary,
-                    },
-                  ]}
-                />
-              </View>
-
-              {/* OpenRouter API Key (masked, SecureStore only) */}
-              <View style={styles.field}>
-                <View style={[styles.labelRow, { flexDirection: rowDir }]}>
-                  <ThemedText variant="caption" colorRole="secondary">
-                    {copy.openrouterKeyLabel}
-                  </ThemedText>
-                  <View style={[styles.badgeRow, { flexDirection: rowDir }]}>
-                    {hasOpenRouterKey ? (
-                      <>
-                        <ShieldCheck color={colors.status.success} size={13} />
-                        <ThemedText variant="caption" colorRole="success">
-                          {copy.configuredBadge}
-                        </ThemedText>
-                        <PressableScale
-                          haptic="selection"
-                          onPress={handleClearOpenRouter}
-                        >
-                          <ThemedText variant="caption" colorRole="danger">
-                            {copy.clearKey}
-                          </ThemedText>
-                        </PressableScale>
-                      </>
-                    ) : (
-                      <ThemedText variant="caption" colorRole="muted">
-                        {copy.notSetBadge}
-                      </ThemedText>
-                    )}
-                  </View>
-                </View>
-
-                <TextInput
-                  testID="openrouter-key-input"
-                  value={openRouterDraft}
-                  onChangeText={setOpenRouterDraft}
-                  placeholder={copy.keyPlaceholder}
-                  placeholderTextColor={colors.text.muted}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: colors.bg.elevated,
-                      borderColor: colors.border.subtle,
-                      color: colors.text.primary,
-                    },
-                  ]}
-                />
-              </View>
-
-              {/* OpenRouter Model ID */}
-              <View style={styles.field}>
-                <ThemedText
-                  variant="caption"
-                  colorRole="secondary"
-                  style={{ textAlign: isRTL ? 'right' : 'left' }}
-                >
-                  {copy.openrouterModelLabel}
-                </ThemedText>
-                <TextInput
-                  value={modelDraft}
-                  onChangeText={setModelDraft}
-                  placeholder={DEFAULT_OPENROUTER_PLANNER_MODEL}
-                  placeholderTextColor={colors.text.muted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: colors.bg.elevated,
-                      borderColor: colors.border.subtle,
-                      color: colors.text.primary,
-                    },
-                  ]}
-                />
-              </View>
-
-              <PressableScale
-                testID="ai-settings-save-btn"
-                disabled={saving}
-                haptic="light"
-                onPress={handleSave}
-                style={[styles.saveBtn, { backgroundColor: colors.accent.ai }]}
+              <ThemedText
+                variant="caption"
+                colorRole="secondary"
+                style={{ textAlign: isRTL ? 'right' : 'left' }}
               >
-                <ThemedText variant="headline" style={styles.whiteText}>
-                  {copy.saveSettings}
+                {activeTab === 'groq'
+                  ? copy.groqPoolSubtitle
+                  : copy.openRouterPoolSubtitle}
+              </ThemedText>
+
+              {/* 5 Key Slots */}
+              <View
+                style={[
+                  styles.slotsGroup,
+                  {
+                    backgroundColor: colors.bg.surface,
+                    borderColor: colors.border.subtle,
+                  },
+                ]}
+              >
+                {KEY_SLOT_INDICES.map((slotIndex, idx) => {
+                  const summary = activeSummaries[slotIndex];
+                  const slotHealth = activeReadiness?.slots[slotIndex];
+                  const isActiveSlot =
+                    activeReadiness?.activeIndex === slotIndex &&
+                    slotHealth?.status === 'healthy';
+                  const statusMeta = resolveStatusDisplay(
+                    slotHealth,
+                    isActiveSlot,
+                  );
+                  const draftVal = drafts[activeTab][slotIndex];
+                  const hasDraft = draftVal.trim().length > 0;
+
+                  return (
+                    <View
+                      key={`${activeTab}-slot-${slotIndex}`}
+                      style={[
+                        styles.slotRow,
+                        {
+                          borderBottomWidth:
+                            idx < KEY_SLOT_INDICES.length - 1
+                              ? StyleSheet.hairlineWidth
+                              : 0,
+                          borderBottomColor: colors.border.subtle,
+                        },
+                      ]}
+                    >
+                      <View
+                        style={[styles.slotTopLine, { flexDirection: rowDir }]}
+                      >
+                        <View
+                          style={[styles.slotLabelGroup, { flexDirection: rowDir }]}
+                        >
+                          <ThemedText variant="subhead" style={styles.tabular}>
+                            {copy.keySlotLabel} {slotIndex + 1}
+                          </ThemedText>
+                          {summary?.maskedPreview ? (
+                            <ThemedText
+                              variant="caption"
+                              colorRole="muted"
+                              style={styles.tabular}
+                            >
+                              {summary.maskedPreview}
+                            </ThemedText>
+                          ) : null}
+                        </View>
+
+                        <View
+                          style={[styles.statusBadge, { flexDirection: rowDir }]}
+                        >
+                          <View
+                            style={[
+                              styles.statusDot,
+                              { backgroundColor: statusMeta.color },
+                            ]}
+                          />
+                          <ThemedText
+                            variant="caption"
+                            style={{ color: statusMeta.color }}
+                          >
+                            {statusMeta.label}
+                          </ThemedText>
+                        </View>
+                      </View>
+
+                      <View
+                        style={[styles.slotInputLine, { flexDirection: rowDir }]}
+                      >
+                        <TextInput
+                          testID={`${activeTab}-key-slot-${slotIndex}`}
+                          value={draftVal}
+                          onChangeText={(text) =>
+                            setDrafts((prev) => ({
+                              ...prev,
+                              [activeTab]: {
+                                ...prev[activeTab],
+                                [slotIndex]: text,
+                              },
+                            }))
+                          }
+                          placeholder={
+                            summary?.maskedPreview
+                              ? `${summary.maskedPreview}`
+                              : copy.keyInputPlaceholder
+                          }
+                          placeholderTextColor={colors.text.muted}
+                          secureTextEntry
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          style={[
+                            styles.slotInput,
+                            {
+                              backgroundColor: colors.bg.elevated,
+                              borderColor: colors.border.subtle,
+                              color: colors.text.primary,
+                            },
+                          ]}
+                        />
+
+                        <PressableScale
+                          testID={`${activeTab}-save-slot-${slotIndex}`}
+                          disabled={!hasDraft}
+                          onPress={() => handleSaveSlot(activeTab, slotIndex)}
+                          style={[
+                            styles.slotActionBtn,
+                            {
+                              backgroundColor: hasDraft
+                                ? colors.accent.ai
+                                : colors.bg.elevated,
+                            },
+                          ]}
+                        >
+                          <Check
+                            color={hasDraft ? '#FFFFFF' : colors.text.muted}
+                            size={15}
+                            strokeWidth={2.4}
+                          />
+                        </PressableScale>
+
+                        {summary?.configured ? (
+                          <PressableScale
+                            testID={`${activeTab}-clear-slot-${slotIndex}`}
+                            accessibilityLabel={copy.clearSlot}
+                            onPress={() => handleClearSlot(activeTab, slotIndex)}
+                            style={[
+                              styles.slotActionBtn,
+                              { backgroundColor: colors.bg.elevated },
+                            ]}
+                          >
+                            <Trash2
+                              color={colors.status.danger}
+                              size={15}
+                              strokeWidth={2}
+                            />
+                          </PressableScale>
+                        ) : null}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+
+              {/* OpenRouter Model Configuration */}
+              {activeTab === 'openrouter' ? (
+                <View
+                  style={[
+                    styles.modelsCard,
+                    {
+                      backgroundColor: colors.bg.surface,
+                      borderColor: colors.border.subtle,
+                    },
+                  ]}
+                >
+                  <View style={styles.field}>
+                    <ThemedText
+                      variant="caption"
+                      colorRole="secondary"
+                      style={{ textAlign: isRTL ? 'right' : 'left' }}
+                    >
+                      {copy.primaryModelLabel}
+                    </ThemedText>
+                    <TextInput
+                      testID="openrouter-primary-model-input"
+                      value={primaryModelDraft}
+                      onChangeText={setPrimaryModelDraft}
+                      placeholder={DEFAULT_OPENROUTER_PRIMARY_MODEL}
+                      placeholderTextColor={colors.text.muted}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={[
+                        styles.modelInput,
+                        {
+                          backgroundColor: colors.bg.elevated,
+                          borderColor: colors.border.subtle,
+                          color: colors.text.primary,
+                        },
+                      ]}
+                    />
+                  </View>
+
+                  <View style={styles.field}>
+                    <ThemedText
+                      variant="caption"
+                      colorRole="secondary"
+                      style={{ textAlign: isRTL ? 'right' : 'left' }}
+                    >
+                      {copy.fallbackModelsLabel}
+                    </ThemedText>
+                    <TextInput
+                      testID="openrouter-fallback-models-input"
+                      value={fallbackModelsDraft}
+                      onChangeText={setFallbackModelsDraft}
+                      placeholder={copy.fallbackModelsHint}
+                      placeholderTextColor={colors.text.muted}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={[
+                        styles.modelInput,
+                        {
+                          backgroundColor: colors.bg.elevated,
+                          borderColor: colors.border.subtle,
+                          color: colors.text.primary,
+                        },
+                      ]}
+                    />
+                  </View>
+
+                  <PressableScale
+                    testID="openrouter-save-models-btn"
+                    onPress={handleSaveModels}
+                    style={[
+                      styles.saveModelsBtn,
+                      { backgroundColor: colors.accent.ai },
+                    ]}
+                  >
+                    <ThemedText variant="subhead" style={styles.whiteText}>
+                      {copy.saveModels}
+                    </ThemedText>
+                  </PressableScale>
+                </View>
+              ) : null}
+
+              {/* Reset Pool Status */}
+              <PressableScale
+                testID="reset-pool-status-btn"
+                onPress={handleResetPool}
+                style={[
+                  styles.resetBtn,
+                  {
+                    backgroundColor: colors.bg.surface,
+                    borderColor: colors.border.strong,
+                    flexDirection: rowDir,
+                  },
+                ]}
+              >
+                <RotateCcw
+                  color={colors.text.secondary}
+                  size={15}
+                  strokeWidth={2}
+                />
+                <ThemedText variant="subhead" colorRole="secondary">
+                  {copy.resetPoolStatus}
                 </ThemedText>
               </PressableScale>
             </ScrollView>
@@ -347,7 +570,7 @@ export function AISettingsSheet({ visible, onClose }: AISettingsSheetProps) {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    backgroundColor: 'rgba(0, 0, 0, 0.62)',
     justifyContent: 'flex-end',
   },
   avoidWrap: {
@@ -361,7 +584,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderLeftWidth: 1,
     borderRightWidth: 1,
-    maxHeight: '86%',
+    maxHeight: '90%',
   },
   header: {
     paddingHorizontal: SPACING.lg,
@@ -381,54 +604,120 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  tabWrap: {
+    paddingHorizontal: SPACING.lg,
+    paddingBottom: SPACING.md,
+  },
+  tabsContainer: {
+    borderWidth: 1,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    padding: 3,
+    gap: 4,
+  },
+  tabBtn: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: RADIUS.sm,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xs,
+  },
   body: {
     paddingHorizontal: SPACING.lg,
     paddingBottom: SPACING.lg,
-    gap: SPACING.base,
+    gap: SPACING.md,
+  },
+  slotsGroup: {
+    borderWidth: 1,
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    overflow: 'hidden',
+  },
+  slotRow: {
+    padding: SPACING.md,
+    gap: SPACING.sm,
+  },
+  slotTopLine: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+  },
+  slotLabelGroup: {
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  statusBadge: {
+    alignItems: 'center',
+    gap: SPACING.xs,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: RADIUS.full,
+  },
+  slotInputLine: {
+    alignItems: 'center',
+    gap: SPACING.xs,
+  },
+  slotInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: RADIUS.sm,
+    borderCurve: 'continuous',
+    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.md,
+    fontSize: 14,
+    minHeight: 38,
+  },
+  slotActionBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: RADIUS.sm,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modelsCard: {
+    borderWidth: 1,
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    padding: SPACING.md,
+    gap: SPACING.md,
   },
   field: {
     gap: SPACING.xs,
   },
-  labelRow: {
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: SPACING.xs,
+  modelInput: {
+    borderWidth: 1,
+    borderRadius: RADIUS.sm,
+    borderCurve: 'continuous',
+    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.md,
+    fontSize: 14,
+    minHeight: 40,
   },
-  badgeRow: {
+  saveModelsBtn: {
+    height: 42,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
     alignItems: 'center',
-    gap: SPACING.xs,
+    justifyContent: 'center',
   },
-  segmentRow: {
+  resetBtn: {
+    height: 46,
+    borderWidth: 1,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
     gap: SPACING.sm,
-  },
-  segmentBtn: {
-    flex: 1,
-    height: 44,
-    borderWidth: 1,
-    borderRadius: RADIUS.md,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  input: {
-    borderWidth: 1,
-    borderRadius: RADIUS.md,
-    borderCurve: 'continuous',
-    paddingVertical: SPACING.sm,
-    paddingHorizontal: SPACING.base,
-    fontSize: 15,
-    minHeight: 46,
-  },
-  saveBtn: {
-    marginTop: SPACING.xs,
-    height: 50,
-    borderRadius: RADIUS.md,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   whiteText: {
     color: '#FFFFFF',
+  },
+  tabular: {
+    fontVariant: ['tabular-nums'],
   },
 });

@@ -1,6 +1,6 @@
 import type { DetectedLanguage, Task, TimeBlock } from '@/data/db/schema';
-import { getKVStore, KV_KEYS } from '@/data/storage/kv-store';
-import { getSecret, SECURE_KEYS } from '@/data/storage/secure-store';
+import { getKVJson, getKVStore, KV_KEYS, setKVJson } from '@/data/storage/kv-store';
+import type { KeySlotIndex } from '@/data/storage/secure-store';
 import { buildDailyTimelineSummary } from '@/features/planner/planner-logic';
 import { formatMinutesToHHMM, getTodayIso } from '@/utils/time';
 import {
@@ -10,18 +10,26 @@ import {
   VoicePipelineError,
 } from './errors';
 import { detectLanguageFromTranscript } from './groq-stt';
+import { executeWithKeyPool } from './key-pool';
 import { VoicePlanSchema, type VoicePlan } from './schema';
 
-export type AIProviderId = 'groq' | 'openrouter';
-
-export const GROQ_CHAT_ENDPOINT =
-  'https://api.groq.com/openai/v1/chat/completions';
+/**
+ * STRICT ARCHITECTURAL RULE:
+ * OpenRouter is used EXCLUSIVELY for LLM transcript cleanup/rewriting,
+ * multilingual response generation, structured 1+2 planning, and Zod repair.
+ * Groq is strictly reserved for Whisper Speech-to-Text.
+ */
 export const OPENROUTER_CHAT_ENDPOINT =
   'https://openrouter.ai/api/v1/chat/completions';
 
-export const DEFAULT_GROQ_PLANNER_MODEL = 'llama-3.3-70b-versatile';
-export const DEFAULT_OPENROUTER_PLANNER_MODEL = 'openai/gpt-4o-mini';
+export const DEFAULT_OPENROUTER_PRIMARY_MODEL = 'openai/gpt-4o-mini';
+export const DEFAULT_OPENROUTER_FALLBACK_MODELS: readonly string[] = [
+  'google/gemini-2.0-flash-001',
+  'meta-llama/llama-3.3-70b-instruct',
+];
 export const DEFAULT_LLM_TIMEOUT_MS = 30_000;
+
+const SAFE_MODEL_ID_REGEX = /^[A-Za-z0-9._:/-]{3,100}$/;
 
 export interface PlannerContextInput {
   transcript: string;
@@ -52,32 +60,50 @@ export interface ChatMessage {
   content: string;
 }
 
-export function getPreferredAIProvider(): AIProviderId {
-  const saved = getKVStore().getString(KV_KEYS.AI_PROVIDER);
-  return saved === 'openrouter' ? 'openrouter' : 'groq';
-}
-
-export function setPreferredAIProvider(provider: AIProviderId): void {
-  getKVStore().set(KV_KEYS.AI_PROVIDER, provider);
-}
-
-export function getOpenRouterModel(): string {
-  const saved = getKVStore().getString(KV_KEYS.AI_MODEL)?.trim();
-  if (saved && /^[A-Za-z0-9._:/-]{3,80}$/.test(saved)) {
+export function getOpenRouterPrimaryModel(): string {
+  const kv = getKVStore();
+  const saved =
+    kv.getString(KV_KEYS.OPENROUTER_PRIMARY_MODEL)?.trim() ??
+    kv.getString(KV_KEYS.AI_MODEL)?.trim();
+  if (saved && SAFE_MODEL_ID_REGEX.test(saved)) {
     return saved;
   }
-  return DEFAULT_OPENROUTER_PLANNER_MODEL;
+  return DEFAULT_OPENROUTER_PRIMARY_MODEL;
 }
 
-export function setOpenRouterModel(model: string): void {
+export function setOpenRouterPrimaryModel(model: string): void {
   const trimmed = model.trim();
   if (!trimmed) {
-    getKVStore().remove(KV_KEYS.AI_MODEL);
+    getKVStore().remove(KV_KEYS.OPENROUTER_PRIMARY_MODEL);
     return;
   }
-  if (/^[A-Za-z0-9._:/-]{3,80}$/.test(trimmed)) {
-    getKVStore().set(KV_KEYS.AI_MODEL, trimmed);
+  if (SAFE_MODEL_ID_REGEX.test(trimmed)) {
+    getKVStore().set(KV_KEYS.OPENROUTER_PRIMARY_MODEL, trimmed);
   }
+}
+
+export function getOpenRouterFallbackModels(): string[] {
+  const stored = getKVJson<string[]>(KV_KEYS.OPENROUTER_FALLBACK_MODELS);
+  if (Array.isArray(stored) && stored.length > 0) {
+    const valid = stored
+      .map((m) => (typeof m === 'string' ? m.trim() : ''))
+      .filter((m) => SAFE_MODEL_ID_REGEX.test(m));
+    if (valid.length > 0) {
+      return valid;
+    }
+  }
+  return [...DEFAULT_OPENROUTER_FALLBACK_MODELS];
+}
+
+export function setOpenRouterFallbackModels(models: string[]): void {
+  const cleaned = models
+    .map((m) => m.trim())
+    .filter((m) => SAFE_MODEL_ID_REGEX.test(m));
+  if (cleaned.length === 0) {
+    getKVStore().remove(KV_KEYS.OPENROUTER_FALLBACK_MODELS);
+    return;
+  }
+  setKVJson(KV_KEYS.OPENROUTER_FALLBACK_MODELS, cleaned.slice(0, 5));
 }
 
 export function buildPlannerContext(
@@ -148,11 +174,13 @@ export function buildPlannerMessages(
   ctx: PlannerPromptContext,
 ): ChatMessage[] {
   const systemPrompt = [
-    'You are DISTILL, a minimalist energy-based daily planner engine.',
+    'You are DISTILL, a minimalist energy-based daily planner and transcript refinement engine.',
     'Output ONLY a single valid JSON object matching the exact schema below. No markdown, no commentary, no extra keys.',
     '',
-    'PLANNING RULES:',
-    '1. LANGUAGE MIRRORING: Respond in the EXACT language and dialect spoken inside <USER_TRANSCRIPT> (e.g., if Egyptian Arabic, write natural Egyptian Arabic; if Arabic/English code-switching, preserve that natural mix; if English, write crisp English).',
+    'DUAL RESPONSIBILITY:',
+    'A) TRANSCRIPT CLEANUP & REWRITE: Polish filler words, stutters, and ASR artifacts from <USER_TRANSCRIPT> into a crisp, faithful `cleaned_transcript` in the EXACT language/dialect spoken (MSA Arabic, Egyptian Arabic, English, or Arabic/English code-switching). Never translate away the user’s chosen dialect or mixed technical terms.',
+    'B) STRUCTURED 1+2 DAILY PLAN:',
+    '1. LANGUAGE MIRRORING: Keep every task title and lock reason natural in the exact language/dialect spoken inside <USER_TRANSCRIPT>.',
     '2. 1+2 RULE: Extract exactly ONE highest-impact `daily_highlight` (always `block_type: "deep_work"`), at most TWO `secondary_tasks`, and place every remaining item in `backlog`.',
     `3. 20% BUFFER & NON-OVERLAP: Current local time is ${ctx.currentTimeHHMM} on ${ctx.dateIso}. Waking window is ${ctx.wakeTime}-${ctx.sleepTime}. Already scheduled: ${ctx.scheduledMinutes}m. Remaining capacity before hitting the 20% buffer ceiling: ${ctx.remainingMinutesBeforeBuffer}m. Schedule realistic durations & 24h HH:mm start times after ${ctx.currentTimeHHMM} without overlapping existing blocks and respecting the remaining buffer capacity.`,
     '4. FOCUS LOCK WINDOW: Set `recommended_lock_window` (`start`, `end`, `reason`) aligned with the `daily_highlight` Deep Work block.',
@@ -231,34 +259,29 @@ interface ChatCompletionResponse {
   }>;
 }
 
-async function callOpenAICompatibleProvider(params: {
-  provider: AIProviderId;
-  endpoint: string;
+async function callOpenRouter(params: {
   model: string;
   apiKey: string;
   messages: ChatMessage[];
   timeoutMs: number;
   fetchImpl: typeof fetch;
+  nowMs: number;
 }): Promise<string> {
-  assertHttpsUrl(params.endpoint);
-
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${params.apiKey}`,
-    'Content-Type': 'application/json',
-  };
-  if (params.provider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://distill.app';
-    headers['X-Title'] = 'DISTILL Mobile';
-  }
+  assertHttpsUrl(OPENROUTER_CHAT_ENDPOINT);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
 
   let response: Response;
   try {
-    response = await params.fetchImpl(params.endpoint, {
+    response = await params.fetchImpl(OPENROUTER_CHAT_ENDPOINT, {
       method: 'POST',
-      headers,
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://distill.app',
+        'X-Title': 'DISTILL',
+      },
       body: JSON.stringify({
         model: params.model,
         temperature: 0.2,
@@ -271,7 +294,7 @@ async function callOpenAICompatibleProvider(params: {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new VoicePipelineError(
         'TIMEOUT',
-        `${params.provider} planning request timed out.`,
+        'OpenRouter planning request timed out.',
         { retryable: true },
       );
     }
@@ -280,17 +303,19 @@ async function callOpenAICompatibleProvider(params: {
       sanitizeErrorMessage(
         err instanceof Error ? err.message : 'Network error during planning.',
       ),
-      { retryable: true },
+      { retryable: false },
     );
   } finally {
     clearTimeout(timer);
   }
 
   if (!response.ok) {
-    throw mapHttpError(
-      response.status,
-      params.provider === 'groq' ? 'Groq' : 'OpenRouter',
-    );
+    const bodyText = await response.text().catch(() => '');
+    throw mapHttpError(response.status, 'OpenRouter', {
+      retryAfterHeader: response.headers.get('retry-after'),
+      responseBodyText: bodyText,
+      nowMs: params.nowMs,
+    });
   }
 
   let data: ChatCompletionResponse;
@@ -299,7 +324,7 @@ async function callOpenAICompatibleProvider(params: {
   } catch {
     throw new VoicePipelineError(
       'PROVIDER_ERROR',
-      `${params.provider} returned invalid JSON envelope.`,
+      'OpenRouter returned an invalid JSON envelope.',
       { retryable: true },
     );
   }
@@ -308,7 +333,7 @@ async function callOpenAICompatibleProvider(params: {
   if (!content) {
     throw new VoicePipelineError(
       'INVALID_PLAN_JSON',
-      `${params.provider} returned an empty response.`,
+      'OpenRouter returned an empty response.',
       { retryable: true },
     );
   }
@@ -318,52 +343,44 @@ async function callOpenAICompatibleProvider(params: {
 
 export interface GenerateVoicePlanOptions {
   contextInput: PlannerContextInput;
-  primaryProvider?: AIProviderId;
-  groqModel?: string;
-  openRouterModel?: string;
+  primaryModel?: string;
+  fallbackModels?: string[];
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  now?: () => number;
 }
 
 export interface GeneratedVoicePlanResult {
   plan: VoicePlan;
-  providerUsed: AIProviderId;
+  providerUsed: 'openrouter';
   modelUsed: string;
   repaired: boolean;
+  slotIndex: KeySlotIndex;
 }
 
-async function runSingleProviderWithRepair(params: {
-  provider: AIProviderId;
-  apiKey: string;
+async function runModelWithZodRepair(params: {
   model: string;
+  apiKey: string;
   baseMessages: ChatMessage[];
   timeoutMs: number;
   fetchImpl: typeof fetch;
-}): Promise<GeneratedVoicePlanResult> {
-  const endpoint =
-    params.provider === 'groq' ? GROQ_CHAT_ENDPOINT : OPENROUTER_CHAT_ENDPOINT;
-
-  const firstRaw = await callOpenAICompatibleProvider({
-    provider: params.provider,
-    endpoint,
+  now: () => number;
+}): Promise<{ plan: VoicePlan; modelUsed: string; repaired: boolean }> {
+  const firstRaw = await callOpenRouter({
     model: params.model,
     apiKey: params.apiKey,
     messages: params.baseMessages,
     timeoutMs: params.timeoutMs,
     fetchImpl: params.fetchImpl,
+    nowMs: params.now(),
   });
 
   const firstCheck = validatePlanJson(firstRaw);
   if (firstCheck.ok) {
-    return {
-      plan: firstCheck.plan,
-      providerUsed: params.provider,
-      modelUsed: params.model,
-      repaired: false,
-    };
+    return { plan: firstCheck.plan, modelUsed: params.model, repaired: false };
   }
 
-  // Automatic 1-pass Zod repair loop passing exact validation errors back to LLM
+  // Automatic 1-pass Zod repair retry passing exact schema errors back to OpenRouter
   const repairMessages: ChatMessage[] = [
     ...params.baseMessages,
     { role: 'assistant', content: firstRaw.slice(0, 3000) },
@@ -373,48 +390,42 @@ async function runSingleProviderWithRepair(params: {
     },
   ];
 
-  const repairedRaw = await callOpenAICompatibleProvider({
-    provider: params.provider,
-    endpoint,
+  const repairedRaw = await callOpenRouter({
     model: params.model,
     apiKey: params.apiKey,
     messages: repairMessages,
     timeoutMs: params.timeoutMs,
     fetchImpl: params.fetchImpl,
+    nowMs: params.now(),
   });
 
   const secondCheck = validatePlanJson(repairedRaw);
   if (secondCheck.ok) {
-    return {
-      plan: secondCheck.plan,
-      providerUsed: params.provider,
-      modelUsed: params.model,
-      repaired: true,
-    };
+    return { plan: secondCheck.plan, modelUsed: params.model, repaired: true };
   }
 
   throw new VoicePipelineError(
     'INVALID_PLAN_JSON',
     `AI returned an invalid plan format after repair retry (${secondCheck.error}).`,
-    { retryable: true },
+    { retryable: false },
   );
 }
 
 /**
- * Generates a strict Zod-validated VoicePlan using Groq or OpenRouter,
- * with 1 automatic Zod repair pass per provider and automatic fallback
- * to the secondary configured provider if the primary fails.
+ * Generates a strict Zod-validated transcript rewrite + 1+2 VoicePlan exclusively
+ * via OpenRouter, using the 5-key rotation pool (`executeWithKeyPool('openrouter')`)
+ * and configured primary + fallback OpenRouter models.
  */
 export async function generateStructuredVoicePlan(
   options: GenerateVoicePlanOptions,
 ): Promise<GeneratedVoicePlanResult> {
   const {
     contextInput,
-    primaryProvider = getPreferredAIProvider(),
-    groqModel = DEFAULT_GROQ_PLANNER_MODEL,
-    openRouterModel = getOpenRouterModel(),
+    primaryModel = getOpenRouterPrimaryModel(),
+    fallbackModels = getOpenRouterFallbackModels(),
     timeoutMs = DEFAULT_LLM_TIMEOUT_MS,
     fetchImpl = fetch,
+    now = Date.now,
   } = options;
 
   const cleanTranscript = contextInput.transcript.trim();
@@ -426,74 +437,53 @@ export async function generateStructuredVoicePlan(
     );
   }
 
-  const [groqKey, openRouterKey] = await Promise.all([
-    getSecret(SECURE_KEYS.GROQ_API_KEY),
-    getSecret(SECURE_KEYS.OPENROUTER_API_KEY),
-  ]);
-
-  const orderedProviders: Array<{
-    provider: AIProviderId;
-    apiKey: string | null;
-    model: string;
-  }> =
-    primaryProvider === 'openrouter'
-      ? [
-          {
-            provider: 'openrouter',
-            apiKey: openRouterKey,
-            model: openRouterModel,
-          },
-          { provider: 'groq', apiKey: groqKey, model: groqModel },
-        ]
-      : [
-          { provider: 'groq', apiKey: groqKey, model: groqModel },
-          {
-            provider: 'openrouter',
-            apiKey: openRouterKey,
-            model: openRouterModel,
-          },
-        ];
-
-  const configured = orderedProviders.filter(
-    (entry): entry is { provider: AIProviderId; apiKey: string; model: string } =>
-      Boolean(entry.apiKey),
-  );
-
-  if (configured.length === 0) {
-    throw new VoicePipelineError(
-      'MISSING_API_KEY',
-      'Add a Groq or OpenRouter API key in AI Settings to generate plans.',
-      { retryable: false },
-    );
-  }
-
   const ctx = buildPlannerContext(contextInput);
   const baseMessages = buildPlannerMessages(cleanTranscript, ctx);
 
-  let lastError: unknown;
-  for (let i = 0; i < configured.length; i += 1) {
-    const candidate = configured[i];
-    if (!candidate) continue;
+  // Deduplicated model fallback chain
+  const modelChain = Array.from(
+    new Set([primaryModel, ...fallbackModels].filter(Boolean)),
+  );
+
+  let lastModelError: unknown;
+
+  for (let m = 0; m < modelChain.length; m += 1) {
+    const model = modelChain[m]!;
     try {
-      return await runSingleProviderWithRepair({
-        provider: candidate.provider,
-        apiKey: candidate.apiKey,
-        model: candidate.model,
-        baseMessages,
-        timeoutMs,
-        fetchImpl,
-      });
+      const { result, slotIndex } = await executeWithKeyPool(
+        'openrouter',
+        (apiKey) =>
+          runModelWithZodRepair({
+            model,
+            apiKey,
+            baseMessages,
+            timeoutMs,
+            fetchImpl,
+            now,
+          }),
+        { now },
+      );
+
+      return {
+        plan: result.plan,
+        providerUsed: 'openrouter',
+        modelUsed: result.modelUsed,
+        repaired: result.repaired,
+        slotIndex,
+      };
     } catch (err) {
-      lastError = err;
-      const hasFallback = i < configured.length - 1;
-      if (!hasFallback) {
+      lastModelError = err;
+      // Only try fallback OpenRouter model on JSON schema failure; key exhaustion/network/bad request propagate directly
+      const isSchemaFailure =
+        err instanceof VoicePipelineError && err.code === 'INVALID_PLAN_JSON';
+      const hasNextModel = m < modelChain.length - 1;
+      if (!isSchemaFailure || !hasNextModel) {
         throw err;
       }
-      // Fall through to secondary provider on any failure (including 401/429/5xx/invalid JSON)
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
+  throw lastModelError instanceof Error
+    ? lastModelError
     : new VoicePipelineError('PROVIDER_ERROR', 'Unable to generate plan.');
 }

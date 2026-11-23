@@ -41,6 +41,7 @@ import { WaveformVisualizer } from '@/features/voice/components/waveform-visuali
 import { getVoiceCopy } from '@/features/voice/copy';
 import { VoicePipelineError } from '@/features/voice/errors';
 import { transcribeAudioWithGroq } from '@/features/voice/groq-stt';
+import { getPoolReadiness } from '@/features/voice/key-pool';
 import { generateStructuredVoicePlan } from '@/features/voice/planner-gateway';
 import {
   useTaskStore,
@@ -91,7 +92,20 @@ export default function VoicePlanModalScreen() {
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [applyLockWindow, setApplyLockWindow] = useState(true);
   const [needsApiKey, setNeedsApiKey] = useState(false);
+  const [poolCounts, setPoolCounts] = useState({ groqReady: 0, openRouterReady: 0 });
   const activeTempUriRef = useRef<string | null>(null);
+
+  const refreshPoolBadge = () => {
+    Promise.all([getPoolReadiness('groq'), getPoolReadiness('openrouter')])
+      .then(([g, o]) => {
+        setPoolCounts({ groqReady: g.readyCount, openRouterReady: o.readyCount });
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshPoolBadge();
+  }, []);
 
   const existingSummary = useMemo(
     () => buildDailyTimelineSummary(tasks, blocks, wakeTime, sleepTime),
@@ -186,11 +200,15 @@ export default function VoicePlanModalScreen() {
       setTranscript(result.transcript, result.detectedLanguage);
       setStep('transcript');
       setStatus('idle', null);
+      refreshPoolBadge();
     } catch (err) {
       activeTempUriRef.current = null;
+      refreshPoolBadge();
       if (
         err instanceof VoicePipelineError &&
-        (err.code === 'MISSING_API_KEY' || err.code === 'INVALID_API_KEY')
+        (err.code === 'MISSING_API_KEY' ||
+          err.code === 'INVALID_API_KEY' ||
+          err.code === 'ALL_KEYS_EXHAUSTED')
       ) {
         setNeedsApiKey(true);
       }
@@ -225,6 +243,7 @@ export default function VoicePlanModalScreen() {
         },
       });
       const res = setDraftPlan(result.plan);
+      refreshPoolBadge();
       if (res.ok) {
         setStep('preview');
         Haptics.notificationAsync(
@@ -232,9 +251,12 @@ export default function VoicePlanModalScreen() {
         ).catch(() => {});
       }
     } catch (err) {
+      refreshPoolBadge();
       if (
         err instanceof VoicePipelineError &&
-        (err.code === 'MISSING_API_KEY' || err.code === 'INVALID_API_KEY')
+        (err.code === 'MISSING_API_KEY' ||
+          err.code === 'INVALID_API_KEY' ||
+          err.code === 'ALL_KEYS_EXHAUSTED')
       ) {
         setNeedsApiKey(true);
       }
@@ -314,6 +336,40 @@ export default function VoicePlanModalScreen() {
           </PressableScale>
         </View>
       </View>
+
+      {/* Subtle Key Pool Readiness Indicator */}
+      <PressableScale
+        testID="voice-pool-readiness-badge"
+        haptic="selection"
+        onPress={() => setSettingsVisible(true)}
+        style={[
+          styles.poolStatusBar,
+          {
+            backgroundColor: colors.bg.surface,
+            borderColor: colors.border.subtle,
+            flexDirection: rowDir,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.poolDot,
+            {
+              backgroundColor:
+                poolCounts.groqReady > 0 && poolCounts.openRouterReady > 0
+                  ? colors.status.success
+                  : colors.status.warning,
+            },
+          ]}
+        />
+        <ThemedText
+          variant="caption"
+          colorRole="secondary"
+          style={styles.tabular}
+        >
+          Groq {poolCounts.groqReady}/5 · OpenRouter {poolCounts.openRouterReady}/5
+        </ThemedText>
+      </PressableScale>
 
       {/* Error Recovery Banner */}
       {errorMessage ? (
@@ -558,6 +614,7 @@ export default function VoicePlanModalScreen() {
         onClose={() => {
           setSettingsVisible(false);
           setNeedsApiKey(false);
+          refreshPoolBadge();
         }}
       />
     </View>
@@ -569,6 +626,20 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: SPACING.base,
     gap: SPACING.base,
+  },
+  poolStatusBar: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderRadius: RADIUS.full,
+    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.md,
+    alignItems: 'center',
+    gap: SPACING.xs,
+  },
+  poolDot: {
+    width: 6,
+    height: 6,
+    borderRadius: RADIUS.full,
   },
   header: {
     alignItems: 'center',

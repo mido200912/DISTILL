@@ -1,5 +1,5 @@
 import type { DetectedLanguage } from '@/data/db/schema';
-import { getSecret, SECURE_KEYS } from '@/data/storage/secure-store';
+import type { KeySlotIndex } from '@/data/storage/secure-store';
 import { deleteTemporaryAudioFile } from './audio-recorder';
 import {
   assertHttpsUrl,
@@ -7,7 +7,13 @@ import {
   sanitizeErrorMessage,
   VoicePipelineError,
 } from './errors';
+import { executeWithKeyPool } from './key-pool';
 
+/**
+ * STRICT ARCHITECTURAL RULE:
+ * Groq is used EXCLUSIVELY for Speech-to-Text (Whisper).
+ * LLM planning and transcript rewriting MUST route through OpenRouter.
+ */
 export const GROQ_STT_ENDPOINT =
   'https://api.groq.com/openai/v1/audio/transcriptions';
 
@@ -54,12 +60,14 @@ export interface TranscribeAudioOptions {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   deleteAfter?: boolean;
+  now?: () => number;
 }
 
 export interface TranscriptionResult {
   transcript: string;
   detectedLanguage: DetectedLanguage;
   modelUsed: string;
+  slotIndex: KeySlotIndex;
 }
 
 interface GroqVerboseResponse {
@@ -90,7 +98,7 @@ async function fetchWithTimeout(
       sanitizeErrorMessage(
         err instanceof Error ? err.message : 'Network error during transcription.',
       ),
-      { retryable: true },
+      { retryable: false },
     );
   } finally {
     clearTimeout(timer);
@@ -105,11 +113,11 @@ async function callGroqWhisper(
   mimeType: string,
   timeoutMs: number,
   fetchImpl: typeof fetch,
-): Promise<TranscriptionResult> {
+  nowMs: number,
+): Promise<Omit<TranscriptionResult, 'slotIndex'>> {
   assertHttpsUrl(GROQ_STT_ENDPOINT);
 
   const formData = new FormData();
-  // React Native multipart/form-data file descriptor
   formData.append('file', {
     uri: audioUri,
     name: fileName,
@@ -118,8 +126,7 @@ async function callGroqWhisper(
   formData.append('model', model);
   formData.append('response_format', 'verbose_json');
   formData.append('temperature', '0');
-  // Intentionally omit `language` to enable Whisper auto-detection across Arabic,
-  // Egyptian Arabic dialect, English, and bilingual code-switching.
+  // Omit `language` for Whisper automatic multilingual & Egyptian dialect detection.
 
   const response = await fetchWithTimeout(
     fetchImpl,
@@ -135,7 +142,12 @@ async function callGroqWhisper(
   );
 
   if (!response.ok) {
-    throw mapHttpError(response.status, 'Groq Whisper');
+    const bodyText = await response.text().catch(() => '');
+    throw mapHttpError(response.status, 'Groq Whisper', {
+      retryAfterHeader: response.headers.get('retry-after'),
+      responseBodyText: bodyText,
+      nowMs,
+    });
   }
 
   let data: GroqVerboseResponse;
@@ -166,9 +178,9 @@ async function callGroqWhisper(
 }
 
 /**
- * Transcribes a recorded 16kHz M4A audio file via Groq Whisper (`whisper-large-v3-turbo`)
- * with automatic fallback to `whisper-large-v3` on transient failures/rate limits.
- * Always deletes the temporary local audio file on exit (success or failure).
+ * Transcribes a recorded 16kHz M4A audio file via Groq Whisper using the 5-key
+ * rotation pool (`whisper-large-v3-turbo` with automatic fallback to `whisper-large-v3`).
+ * Always deletes the temporary local audio file on exit regardless of rotations or failures.
  */
 export async function transcribeAudioWithGroq(
   options: TranscribeAudioOptions,
@@ -180,42 +192,60 @@ export async function transcribeAudioWithGroq(
     timeoutMs = DEFAULT_STT_TIMEOUT_MS,
     fetchImpl = fetch,
     deleteAfter = true,
+    now = Date.now,
   } = options;
 
   try {
-    const apiKey = await getSecret(SECURE_KEYS.GROQ_API_KEY);
-    if (!apiKey) {
-      throw new VoicePipelineError(
-        'MISSING_API_KEY',
-        'Add your Groq API key in AI Settings to transcribe voice notes.',
-        { retryable: false },
-      );
-    }
+    const { result, slotIndex } = await executeWithKeyPool(
+      'groq',
+      async (apiKey) => {
+        try {
+          return await callGroqWhisper(
+            GROQ_STT_PRIMARY_MODEL,
+            apiKey,
+            audioUri,
+            fileName,
+            mimeType,
+            timeoutMs,
+            fetchImpl,
+            now(),
+          );
+        } catch (primaryErr) {
+          // On key-specific errors (429/402/401/403), immediately bubble up so the
+          // 5-key pool rotates to the next healthy Groq key rather than hammering the same key.
+          if (
+            primaryErr instanceof VoicePipelineError &&
+            (primaryErr.code === 'RATE_LIMITED' ||
+              primaryErr.code === 'QUOTA_EXHAUSTED' ||
+              primaryErr.code === 'INVALID_API_KEY' ||
+              primaryErr.code === 'BAD_REQUEST' ||
+              primaryErr.code === 'NETWORK_ERROR' ||
+              primaryErr.code === 'OFFLINE' ||
+              primaryErr.code === 'EMPTY_TRANSCRIPT')
+          ) {
+            throw primaryErr;
+          }
 
-    try {
-      return await callGroqWhisper(
-        GROQ_STT_PRIMARY_MODEL,
-        apiKey,
-        audioUri,
-        fileName,
-        mimeType,
-        timeoutMs,
-        fetchImpl,
-      );
-    } catch (primaryErr) {
-      if (primaryErr instanceof VoicePipelineError && primaryErr.retryable) {
-        return await callGroqWhisper(
-          GROQ_STT_FALLBACK_MODEL,
-          apiKey,
-          audioUri,
-          fileName,
-          mimeType,
-          timeoutMs,
-          fetchImpl,
-        );
-      }
-      throw primaryErr;
-    }
+          // For model-level 5xx / transient error on turbo, try whisper-large-v3 fallback.
+          return await callGroqWhisper(
+            GROQ_STT_FALLBACK_MODEL,
+            apiKey,
+            audioUri,
+            fileName,
+            mimeType,
+            timeoutMs,
+            fetchImpl,
+            now(),
+          );
+        }
+      },
+      { now },
+    );
+
+    return {
+      ...result,
+      slotIndex,
+    };
   } finally {
     if (deleteAfter) {
       deleteTemporaryAudioFile(audioUri);

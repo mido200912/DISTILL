@@ -23,6 +23,10 @@ export const KV_KEYS = {
   ONBOARDING_COMPLETED: 'app.onboarding_completed',
   AI_PROVIDER: 'ai.provider',
   AI_MODEL: 'ai.model',
+  KEY_POOL_HEALTH_GROQ: 'ai.pool_health.groq',
+  KEY_POOL_HEALTH_OPENROUTER: 'ai.pool_health.openrouter',
+  OPENROUTER_PRIMARY_MODEL: 'ai.openrouter.primary_model',
+  OPENROUTER_FALLBACK_MODELS: 'ai.openrouter.fallback_models',
 } as const;
 
 export type KVKey = (typeof KV_KEYS)[keyof typeof KV_KEYS];

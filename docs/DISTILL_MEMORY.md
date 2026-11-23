@@ -240,4 +240,23 @@ Note on mapping between AI JSON and SQLite `tasks.block_type`:
 - **Voice Studio & AI Settings (`src/app/voice.tsx`, `src/features/voice/components/*`):**
   - Reanimated `WaveformVisualizer` (`scaleY` on UI thread), `Type Instead` offline/quiet fallback, editable RTL/LTR transcript card, Frosted-Glass `PlanPreviewSheet` with inline edits & projected 20% Buffer check, and masked `AISettingsSheet` storing keys strictly in `expo-secure-store` (zero plaintext readback or MMKV/SQLite persistence).
 
+---
+
+## 8. Phase 3.5 Strict AI Provider Split & 5-Key Rotation Pool Engine (Implemented)
+- **Strict Provider Separation:**
+  - **Groq (`groq-stt.ts`) = STT ONLY:** Exclusively hits `https://api.groq.com/openai/v1/audio/transcriptions` (`whisper-large-v3-turbo` with `whisper-large-v3` fallback on transient model 5xx). Removed from LLM planning.
+  - **OpenRouter (`planner-gateway.ts`) = LLM ONLY:** Exclusively hits `https://openrouter.ai/api/v1/chat/completions` (`HTTP-Referer: https://distill.app`, `X-Title: DISTILL`) for both transcript cleanup/rewriting (`cleaned_transcript`) and structured 1+2 plan creation (`VoicePlanSchema` + 1 automatic Zod repair retry) across configurable primary + fallback OpenRouter models (`openai/gpt-4o-mini` -> `google/gemini-2.0-flash-001`, `meta-llama/llama-3.3-70b-instruct`).
+- **5-Slot SecureStore Key Pools (`src/data/storage/secure-store.ts`):**
+  - Individual Keystore/Keychain entries: `distill_groq_key_0..4` and `distill_openrouter_key_0..4` (avoiding Android Keystore single-entry size limits).
+  - Automatic one-time migration of legacy Phase 3 single keys into slot `0`.
+  - UI consumes only `getMaskedKeySummaries()` (`••••1234` + `configured` boolean — never raw keys).
+- **Deterministic Rotation & Health Engine (`src/features/voice/key-pool.ts`):**
+  - Non-secret per-slot metadata persisted in MMKV (`ai.pool_health.groq`, `ai.pool_health.openrouter`): `activeIndex`, `status` (`healthy | rate_limited | exhausted | invalid | empty`), `cooldownUntil`, `lastErrorCode`, `lastUsedAt`.
+  - Automatic same-request failover: `429` (`Retry-After` or `60s`), `402`/credit exhaustion (`24h`), `401`/`403` (`invalid` until updated), `5xx`/timeout (advance & retry bounded to configured count).
+  - Fail-fast without burning keys on `400` bad payloads, offline/network errors, `EMPTY_TRANSCRIPT`, or `INVALID_PLAN_JSON`.
+  - Throws `AllKeysExhaustedError(provider, nextRetryAt)` with zero key fragments when all slots are unavailable; `resetPoolHealth(provider)` clears cooldowns/exhausted states manually.
+- **2-Tab 5-Slot AI Settings UI (`ai-settings-sheet.tsx`) & Voice Pool Badge (`voice.tsx`):**
+  - Segmented tabs (`Groq · Voice to Text` / `OpenRouter · AI Plan`), 5 masked slots per tab with live status dots/pills, OpenRouter model chain inputs, Reset Pool Status action, and live `Groq X/5 · OpenRouter Y/5` badge on `/voice`.
+
+
 

@@ -27,15 +27,25 @@ export interface VoiceCopy {
   permissionBody: string;
   grantPermission: string;
   aiSettingsTitle: string;
-  primaryProviderLabel: string;
-  groqKeyLabel: string;
-  openrouterKeyLabel: string;
-  openrouterModelLabel: string;
-  configuredBadge: string;
-  notSetBadge: string;
-  keyPlaceholder: string;
-  saveSettings: string;
-  clearKey: string;
+  tabGroqStt: string;
+  tabOpenRouterLlm: string;
+  groqPoolSubtitle: string;
+  openRouterPoolSubtitle: string;
+  keySlotLabel: string;
+  keyInputPlaceholder: string;
+  primaryModelLabel: string;
+  fallbackModelsLabel: string;
+  fallbackModelsHint: string;
+  statusActive: string;
+  statusReady: string;
+  statusCooldown: string;
+  statusExhausted: string;
+  statusInvalid: string;
+  statusEmpty: string;
+  saveSlot: string;
+  clearSlot: string;
+  resetPoolStatus: string;
+  saveModels: string;
   openSettings: string;
   retry: string;
   cancel: string;
@@ -51,8 +61,8 @@ const EN_VOICE_COPY: VoiceCopy = {
   listening: 'Listening…',
   tapToStop: 'Tap to finish',
   typeInstead: 'Type instead',
-  transcribing: 'Transcribing with Whisper…',
-  planning: 'Distilling into 1+2 plan…',
+  transcribing: 'Transcribing with Groq Whisper…',
+  planning: 'Rewriting & distilling via OpenRouter…',
   transcriptLabel: 'Editable transcript',
   transcriptPlaceholder: 'Type or speak what you want to accomplish today…',
   distillCta: 'Distill Plan',
@@ -71,16 +81,28 @@ const EN_VOICE_COPY: VoiceCopy = {
   permissionBody:
     'DISTILL needs microphone access to capture 16kHz voice notes. Audio is deleted right after transcription.',
   grantPermission: 'Allow Microphone',
-  aiSettingsTitle: 'AI Providers & Keys',
-  primaryProviderLabel: 'Primary Planner LLM',
-  groqKeyLabel: 'Groq API Key (Whisper STT + Fast LLM)',
-  openrouterKeyLabel: 'OpenRouter API Key (Fallback LLM)',
-  openrouterModelLabel: 'OpenRouter Model ID',
-  configuredBadge: 'Stored securely',
-  notSetBadge: 'Not set',
-  keyPlaceholder: 'Paste new key (stored in Keystore/Keychain)',
-  saveSettings: 'Save Settings',
-  clearKey: 'Clear',
+  aiSettingsTitle: 'AI Key Pools',
+  tabGroqStt: 'Groq · Voice to Text',
+  tabOpenRouterLlm: 'OpenRouter · AI Plan',
+  groqPoolSubtitle:
+    'Used strictly for Whisper Speech-to-Text. Rotates automatically across up to 5 keys.',
+  openRouterPoolSubtitle:
+    'Used strictly for transcript cleanup, 1+2 planning, and Zod auto-repair. Rotates across up to 5 keys.',
+  keySlotLabel: 'Key',
+  keyInputPlaceholder: 'Paste key (stored encrypted)',
+  primaryModelLabel: 'Primary OpenRouter Model',
+  fallbackModelsLabel: 'Fallback OpenRouter Models',
+  fallbackModelsHint: 'Comma-separated model IDs',
+  statusActive: 'Active',
+  statusReady: 'Ready',
+  statusCooldown: 'Cooldown',
+  statusExhausted: 'Exhausted',
+  statusInvalid: 'Invalid',
+  statusEmpty: 'Empty',
+  saveSlot: 'Save',
+  clearSlot: 'Clear',
+  resetPoolStatus: 'Reset Pool Status',
+  saveModels: 'Save Models',
   openSettings: 'AI Settings',
   retry: 'Try again',
   cancel: 'Cancel',
@@ -96,8 +118,8 @@ const AR_VOICE_COPY: VoiceCopy = {
   listening: 'جاري الاستماع…',
   tapToStop: 'اضغط للإنهاء',
   typeInstead: 'اكتب بدلاً من ذلك',
-  transcribing: 'جاري تحويل الصوت إلى نص…',
-  planning: 'جاري تنظيم خطة 1+2…',
+  transcribing: 'جاري تحويل الصوت عبر Groq Whisper…',
+  planning: 'جاري تنقيح النص وتوليد خطة 1+2 عبر OpenRouter…',
   transcriptLabel: 'النص القابل للتعديل',
   transcriptPlaceholder: 'اكتب أو تحدث عما تريد إنجازه اليوم…',
   distillCta: 'توليد الخطة',
@@ -116,16 +138,28 @@ const AR_VOICE_COPY: VoiceCopy = {
   permissionBody:
     'يحتاج DISTILL إلى الميكروفون لتسجيل ملاحظتك الصوتية. يُحذف الملف الصوتي فوراً بعد التحويل.',
   grantPermission: 'السماح بالميكروفون',
-  aiSettingsTitle: 'مزودو الذكاء والمفاتيح',
-  primaryProviderLabel: 'المزود الأساسي للتخطيط',
-  groqKeyLabel: 'مفتاح Groq (لـ Whisper والتخطيط السريع)',
-  openrouterKeyLabel: 'مفتاح OpenRouter (المزود الاحتياطي)',
-  openrouterModelLabel: 'معرّف نموذج OpenRouter',
-  configuredBadge: 'محفوظ بأمان',
-  notSetBadge: 'غير مضبوط',
-  keyPlaceholder: 'الصق المفتاح الجديد (يُحفظ مشفراً)',
-  saveSettings: 'حفظ الإعدادات',
-  clearKey: 'مسح',
+  aiSettingsTitle: 'مجمّع مفاتيح الذكاء',
+  tabGroqStt: 'Groq · الصوت إلى نص',
+  tabOpenRouterLlm: 'OpenRouter · التخطيط',
+  groqPoolSubtitle:
+    'مخصص حصرياً لتحويل الصوت إلى نص عبر Whisper مع التبديل التلقائي بين 5 مفاتيح.',
+  openRouterPoolSubtitle:
+    'مخصص حصرياً لتنقيح النص وتوليد خطة 1+2 مع التبديل التلقائي بين 5 مفاتيح.',
+  keySlotLabel: 'مفتاح',
+  keyInputPlaceholder: 'الصق المفتاح (يُحفظ مشفراً)',
+  primaryModelLabel: 'نموذج OpenRouter الأساسي',
+  fallbackModelsLabel: 'نماذج OpenRouter الاحتياطية',
+  fallbackModelsHint: 'معرّفات النماذج مفصولة بفاصلة',
+  statusActive: 'نشط',
+  statusReady: 'جاهز',
+  statusCooldown: 'تهدئة مؤقتة',
+  statusExhausted: 'منتهي الرصيد',
+  statusInvalid: 'غير صالح',
+  statusEmpty: 'فارغ',
+  saveSlot: 'حفظ',
+  clearSlot: 'مسح',
+  resetPoolStatus: 'إعادة ضبط حالة المفاتيح',
+  saveModels: 'حفظ النماذج',
   openSettings: 'إعدادات الذكاء',
   retry: 'إعادة المحاولة',
   cancel: 'إلغاء',
