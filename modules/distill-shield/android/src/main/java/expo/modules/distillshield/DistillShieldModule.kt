@@ -40,6 +40,28 @@ class DistillShieldModule : Module() {
       saved
     }
 
+    AsyncFunction("syncPinHash") { pinHash: String?, pinSalt: String? ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction false
+      ShieldPrefsStore.savePinHashAndSalt(ctx, pinHash, pinSalt)
+    }
+
+    AsyncFunction("verifyStrictModePin") { candidatePin: String ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction mapOf(
+        "ok" to false,
+        "lockedUntilMs" to null,
+        "failedAttempts" to 0,
+      )
+      val res = StrictModeGuard.verifyPinConstantTime(ctx, candidatePin)
+      if (res.ok) {
+        ShieldPrefsStore.clearStrictLockInConfig(ctx)
+      }
+      mapOf(
+        "ok" to res.ok,
+        "lockedUntilMs" to res.lockedUntilMs?.toDouble(),
+        "failedAttempts" to res.failedAttempts,
+      )
+    }
+
     AsyncFunction("drainPendingEvents") {
       val ctx = appContext.reactContext ?: return@AsyncFunction emptyList<Map<String, Any>>()
       ShieldPrefsStore.drainPendingEvents(ctx).map { it.toMap() }

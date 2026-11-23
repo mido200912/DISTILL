@@ -14,11 +14,13 @@ import android.os.CountDownTimer
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -30,10 +32,24 @@ class FrictionOverlayService : Service() {
 
   companion object {
     const val ACTION_SHOW_OVERLAY = "expo.modules.distillshield.ACTION_SHOW_OVERLAY"
+    const val ACTION_SHOW_STRICT_OVERLAY = "expo.modules.distillshield.ACTION_SHOW_STRICT_OVERLAY"
     const val ACTION_SESSION_EXPIRED = "expo.modules.distillshield.ACTION_SESSION_EXPIRED"
     private const val EXTRA_PACKAGE_NAME = "extra_package_name"
     private const val EXTRA_DECISION = "extra_decision"
+    private const val EXTRA_REASON = "extra_reason"
     private const val FRICTION_SECONDS = 10
+
+    fun requestStrictModeOverlay(context: Context, reason: String) {
+      if (!UsageTracker.hasOverlayPermission(context)) return
+      val intent = Intent(context, FrictionOverlayService::class.java).apply {
+        action = ACTION_SHOW_STRICT_OVERLAY
+        putExtra(EXTRA_REASON, reason)
+      }
+      try {
+        context.startService(intent)
+      } catch (_: Exception) {
+      }
+    }
 
     fun requestOverlay(
       context: Context,
@@ -78,10 +94,13 @@ class FrictionOverlayService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val action = intent?.action ?: return START_NOT_STICKY
-    val pkg = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: return START_NOT_STICKY
 
     when (action) {
+      ACTION_SHOW_STRICT_OVERLAY -> {
+        showStrictModeLockOverlay()
+      }
       ACTION_SHOW_OVERLAY -> {
+        val pkg = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: return START_NOT_STICKY
         val decisionName = intent.getStringExtra(EXTRA_DECISION) ?: EnforcementDecision.SHOW_FRICTION.name
         val decision = try {
           EnforcementDecision.valueOf(decisionName)
@@ -91,6 +110,7 @@ class FrictionOverlayService : Service() {
         showOverlayForPackage(pkg, decision)
       }
       ACTION_SESSION_EXPIRED -> {
+        val pkg = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: return START_NOT_STICKY
         handleSessionExpiry(pkg)
       }
     }
@@ -105,6 +125,141 @@ class FrictionOverlayService : Service() {
     expiryRunnables.values.forEach { mainHandler.removeCallbacks(it) }
     expiryRunnables.clear()
     super.onDestroy()
+  }
+
+  private fun showStrictModeLockOverlay() {
+    if (!UsageTracker.hasOverlayPermission(this)) return
+    val config = ShieldPrefsStore.loadConfig(this) ?: return
+    val isArabic = config.language.lowercase().startsWith("ar")
+    val remainingMs = StrictModeGuard.remainingLockMs(config)
+    val remainingMins = ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+
+    safeRemoveOverlay()
+
+    val root = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER
+      setBackgroundColor(Color.BLACK)
+      setPadding(dp(28), dp(48), dp(28), dp(48))
+      layoutDirection = if (isArabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+    }
+
+    val badge = TextView(this).apply {
+      text = "DISTILL STRICT MODE"
+      setTextColor(Color.parseColor("#C41E3A"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      typeface = Typeface.DEFAULT_BOLD
+      letterSpacing = 0.16f
+      gravity = Gravity.CENTER
+    }
+    root.addView(badge)
+
+    val title = TextView(this).apply {
+      text = if (isArabic) "الوضع الصارم نشط" else "Strict Mode Protected"
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+      typeface = Typeface.DEFAULT_BOLD
+      gravity = Gravity.CENTER
+      setPadding(0, dp(16), 0, dp(10))
+    }
+    root.addView(title)
+
+    val subtitle = TextView(this).apply {
+      text = if (isArabic) {
+        "لا يمكن تعطيل درع التركيز الآن. المتبقي تقريباً: $remainingMins دقيقة."
+      } else {
+        "Shield protections cannot be disabled right now. Remaining: ~${remainingMins}m."
+      }
+      setTextColor(Color.parseColor("#A1A1AA"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+      gravity = Gravity.CENTER
+      setPadding(0, 0, 0, dp(24))
+    }
+    root.addView(subtitle)
+
+    val hasPin = config.hasPinConfigured && ShieldPrefsStore.getPinHashAndSalt(this) != null
+    if (hasPin) {
+      val pinError = TextView(this).apply {
+        setTextColor(Color.parseColor("#EF4444"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        gravity = Gravity.CENTER
+        setPadding(0, 0, 0, dp(8))
+      }
+
+      val pinInput = EditText(this).apply {
+        hint = if (isArabic) "أدخل رمز PIN للفتح" else "Enter PIN to unlock"
+        setHintTextColor(Color.parseColor("#71717A"))
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        background = GradientDrawable().apply {
+          setColor(Color.parseColor("#1C1C1E"))
+          cornerRadius = dp(12).toFloat()
+        }
+        layoutParams = LinearLayout.LayoutParams(
+          LinearLayout.LayoutParams.MATCH_PARENT,
+          dp(50),
+        ).apply { bottomMargin = dp(12) }
+      }
+      root.addView(pinInput)
+      root.addView(pinError)
+
+      val unlockBtn = createStyledButton(
+        label = if (isArabic) "فتح برمز PIN" else "Unlock with PIN",
+        bgHex = "#1C1C1E",
+        textHex = "#FFFFFF",
+      ) {
+        val res = StrictModeGuard.verifyPinConstantTime(this, pinInput.text?.toString() ?: "")
+        if (res.ok) {
+          ShieldPrefsStore.clearStrictLockInConfig(this)
+          safeRemoveOverlay()
+        } else {
+          pinInput.setText("")
+          pinError.text = if (res.lockedUntilMs != null) {
+            val secs = ((res.lockedUntilMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1)
+            if (isArabic) "محاولات كثيرة. انتظر $secs ثانية." else "Too many attempts. Wait ${secs}s."
+          } else {
+            if (isArabic) "رمز PIN غير صحيح" else "Incorrect PIN"
+          }
+        }
+      }.apply {
+        (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(12)
+      }
+      root.addView(unlockBtn)
+    }
+
+    val returnBtn = createStyledButton(
+      label = if (isArabic) "العودة للتركيز" else "Return to Focus",
+      bgHex = "#C41E3A",
+      textHex = "#FFFFFF",
+    ) {
+      safeRemoveOverlay()
+      navigateHome()
+    }
+    root.addView(returnBtn)
+
+    val flags = if (hasPin) {
+      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        WindowManager.LayoutParams.FLAG_SECURE
+    } else {
+      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        WindowManager.LayoutParams.FLAG_FULLSCREEN
+    }
+
+    val params = WindowManager.LayoutParams(
+      WindowManager.LayoutParams.MATCH_PARENT,
+      WindowManager.LayoutParams.MATCH_PARENT,
+      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+      flags,
+      PixelFormat.OPAQUE,
+    ).apply { gravity = Gravity.CENTER }
+
+    try {
+      windowManager?.addView(root, params)
+      overlayView = root
+    } catch (_: Exception) {
+      overlayView = null
+    }
   }
 
   private fun showOverlayForPackage(packageName: String, decision: EnforcementDecision) {

@@ -14,6 +14,7 @@ object ShieldEventBus {
   const val EVENT_SESSION_EXPIRED = "ON_SESSION_EXPIRED"
   const val EVENT_FRICTION_PASSED = "ON_FRICTION_PASSED"
   const val EVENT_FRICTION_CANCELLED = "ON_FRICTION_CANCELLED"
+  const val EVENT_STRICT_MODE_BLOCKED = "ON_STRICT_MODE_BLOCKED"
 
   private val liveEmitter = AtomicReference<((PendingShieldEvent) -> Unit)?>(null)
 

@@ -268,9 +268,30 @@ Note on mapping between AI JSON and SQLite `tasks.block_type`:
   - `FrictionOverlayService.kt`: pure `#000000` OLED `TYPE_APPLICATION_OVERLAY` 10-second breathing ring (`CountdownRingView`, EN/AR localized), Close App / Continue for X min actions, auto-minimize on session expiry, and non-bypassable hard-block screen for Focus Lock / First-60 / Outside Window / Daily Cap.
   - `ShieldForegroundService.kt` + `BootCompletedReceiver.kt`: Android 14+ `specialUse` FGS + boot/update restart with explicit `intent.action` validation.
   - `UsageTracker.kt`: `UsageStatsManager.queryEvents` screen time + open counts + `PackageManager` launchable apps + permission/grayscale settings openers.
-- **Expo Config Plugin (`plugins/with-distill-shield.ts`):** Wired in `app.config.ts`; idempotently injects permissions, scoped `<queries>` (no `QUERY_ALL_PACKAGES`), `exported="false"` services, `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, `BootCompletedReceiver`, and generates `res/xml/distill_accessibility_config.xml`.
+- **Expo Config Plugin (`plugins/with-distill-shield.js` + `plugins/shield-manifest.js`):** Wired in `app.config.ts`; idempotently injects permissions, scoped `<queries>` (no `QUERY_ALL_PACKAGES`), `exported="false"` services, `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, `BootCompletedReceiver`, and generates `res/xml/distill_accessibility_config.xml`.
 - **Remote Config (`src/data/sync/blocked-nodes-updater.ts`):** HTTPS-only + Zod-validated `blocked_nodes.json` updater with MMKV cache & offline bundled fallback.
 - **Shield & Analytics UI (`src/app/(tabs)/shield.tsx`, `src/app/(tabs)/analytics.tsx`):** Live Android permission pills, zero-dummy-data App Rule cards + frosted `RuleEditorSheet`, Grayscale helper, and live SQLite + `UsageTracker` telemetry.
+
+---
+
+## 10. Phase 5 Strict Mode Guard, Onboarding Wizard, Resilience & Final Security Audit (Implemented — All Phases Complete)
+- **Surgical Strict Mode Guard (`StrictModeGuard.kt` + `src/features/shield/strict-mode-evaluator.ts`):**
+  - Enforces strict anti-bricking invariant: active ONLY while `strictModeUntilTs` or `focusLockUntilTs` is unexpired, checks `isSettingsOrInstallerPackage(packageName)` before inspecting any Settings node, and blocks ONLY DISTILL-targeted App Info/Uninstall, Accessibility revoke, Overlay/Usage revoke, and optional Date & Time override. General Settings (Wi-Fi, Bluetooth, Battery, Emergency/Calls, unrelated app uninstalls) are never blocked.
+  - Emits `ON_STRICT_MODE_BLOCKED`, performs `GLOBAL_ACTION_BACK`, and launches `#000000` Strict Mode Lock Overlay (`FrictionOverlayService.kt` with `FLAG_SECURE` whenever PIN keypad is shown).
+- **PBKDF2-HMAC-SHA256 PIN & Persistent Brute-Force Lockout (`pin-crypto.ts` + `StrictModeGuard.kt`):**
+  - 4–6 digit PIN derived via RFC 2898 `PBKDF2-HMAC-SHA256` (`100,000` iterations, 16-byte random salt, 32-byte key). Plaintext PIN is never persisted.
+  - Stored in `expo-secure-store` (`distill_strict_pin_hash`, `distill_strict_pin_salt`) and synced as hash+salt only to `ShieldPrefsStore` (`MODE_PRIVATE`).
+  - Constant-time comparison (`constantTimeHexEqual` / `MessageDigest.isEqual` with 32-byte length guard) + persistent exponential backoff after 5 failures (`30s` -> `2m` -> `5m`).
+- **Guided 4-Step Permissions Onboarding Wizard (`src/app/onboarding.tsx` + `src/features/onboarding/onboarding-state.ts`):**
+  - Auto-routes first launch when `!isOnboardingCompleted()`; re-openable from Shield tab ("Setup Wizard").
+  - Covers Welcome + EN/AR toggle, Wake/Sleep rhythm, live `AppState`-refreshed Android Permissions checklist (Usage Access, Overlay, Accessibility with transparent privacy statement, Battery Optimization + expandable Samsung/Xiaomi/Infinix/Oppo tips, Android 13+ `POST_NOTIFICATIONS`, and "Finish later"), plus starter Shield rules & optional AI Settings shortcut.
+- **Resilience & Manifest Hardening:**
+  - Root `GlobalErrorBoundary` (`src/components/error-boundary.tsx` + `src/utils/sanitize-diagnostics.ts`) redacts API keys, Bearer tokens, and 32–64 char hex hashes before display.
+  - Offline Voice Drafts (`src/features/voice/offline-drafts.ts`) persist unsent voice/typed text in MMKV when network/keys are unavailable.
+  - Permission Revocation Recovery Banner on `src/app/(tabs)/shield.tsx`.
+  - Manifest hardened with `android:allowBackup="false"` and `android:usesCleartextTraffic="false"` in `plugins/shield-manifest.js`.
+  - Full security audit documented in `docs/FINAL_SECURITY_AUDIT.md`.
+
 
 
 

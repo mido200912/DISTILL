@@ -36,6 +36,7 @@ export interface ShieldState {
   dailyUsageStats: NativeAppUsageStat[];
   strictModeEnabled: boolean;
   strictModeUntilTs: number | null;
+  blockDateTimeTamper: boolean;
   focusLockUntilTs: number | null;
   allowedWindowStart: string | null;
   allowedWindowEnd: string | null;
@@ -50,6 +51,7 @@ export interface ShieldState {
   toggleRule: (packageName: string, isEnabled: boolean) => Promise<void>;
   removeRule: (packageName: string) => Promise<void>;
   setStrictMode: (enabled: boolean, untilTs?: number | null) => Promise<void>;
+  setBlockDateTimeTamper: (enabled: boolean) => Promise<void>;
   setFocusLock: (untilTs: number | null) => Promise<void>;
   setAllowedScrollWindow: (
     start: string | null,
@@ -84,6 +86,7 @@ export const useShieldStore = create<ShieldState>((set, get) => ({
   dailyUsageStats: [],
   strictModeEnabled: false,
   strictModeUntilTs: null,
+  blockDateTimeTamper: false,
   focusLockUntilTs: null,
   allowedWindowStart: null,
   allowedWindowEnd: null,
@@ -103,6 +106,8 @@ export const useShieldStore = create<ShieldState>((set, get) => ({
       summary,
       strictModeEnabled: kv.getBoolean(KV_KEYS.STRICT_MODE_ENABLED) ?? false,
       strictModeUntilTs: kv.getNumber(KV_KEYS.STRICT_MODE_UNTIL_TS) ?? null,
+      blockDateTimeTamper:
+        kv.getBoolean(KV_KEYS.STRICT_BLOCK_DATETIME) ?? false,
       focusLockUntilTs: kv.getNumber(KV_KEYS.FOCUS_LOCK_UNTIL_TS) ?? null,
       allowedWindowStart: kv.getString(KV_KEYS.ALLOWED_SCROLL_START) ?? null,
       allowedWindowEnd: kv.getString(KV_KEYS.ALLOWED_SCROLL_END) ?? null,
@@ -160,6 +165,7 @@ export const useShieldStore = create<ShieldState>((set, get) => ({
       rules: state.rules,
       strictModeEnabled: state.strictModeEnabled,
       strictModeUntilTs: state.strictModeUntilTs,
+      blockDateTimeTamper: state.blockDateTimeTamper,
       focusLockUntilTs: state.focusLockUntilTs,
       first60Enabled: kv.getBoolean(KV_KEYS.FIRST_60_ENABLED) ?? true,
       wakeTime: kv.getString(KV_KEYS.WAKE_TIME) ?? DEFAULT_WAKE_TIME,
@@ -212,6 +218,12 @@ export const useShieldStore = create<ShieldState>((set, get) => ({
       kv.remove(KV_KEYS.STRICT_MODE_UNTIL_TS);
     }
     set({ strictModeEnabled: enabled, strictModeUntilTs: untilTs });
+    await get().syncToNative();
+  },
+
+  setBlockDateTimeTamper: async (enabled) => {
+    getKVStore().set(KV_KEYS.STRICT_BLOCK_DATETIME, enabled);
+    set({ blockDateTimeTamper: enabled });
     await get().syncToNative();
   },
 

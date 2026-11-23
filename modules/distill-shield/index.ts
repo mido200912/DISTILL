@@ -25,14 +25,23 @@ export interface NativePendingShieldEvent {
     | 'ON_REELS_BLOCKED'
     | 'ON_SESSION_EXPIRED'
     | 'ON_FRICTION_PASSED'
-    | 'ON_FRICTION_CANCELLED';
+    | 'ON_FRICTION_CANCELLED'
+    | 'ON_STRICT_MODE_BLOCKED';
   packageName: string;
   durationSec: number;
   timestamp: number;
 }
 
+export interface NativePinVerifyResult {
+  ok: boolean;
+  lockedUntilMs: number | null;
+  failedAttempts: number;
+}
+
 export interface DistillShieldNativeModule {
   syncShieldConfig(serializedJson: string): Promise<boolean>;
+  syncPinHash(pinHash: string | null, pinSalt: string | null): Promise<boolean>;
+  verifyStrictModePin(candidatePin: string): Promise<NativePinVerifyResult>;
   drainPendingEvents(): Promise<NativePendingShieldEvent[]>;
   getDailyUsageStats(dateIso: string): Promise<NativeAppUsageStat[]>;
   getInstalledLaunchableApps(): Promise<InstalledLaunchableApp[]>;

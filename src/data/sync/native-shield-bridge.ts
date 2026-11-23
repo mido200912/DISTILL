@@ -40,6 +40,7 @@ export interface NativeShieldSyncPayload {
   rules: ShieldRule[];
   strictModeEnabled: boolean;
   strictModeUntilTs: number | null;
+  blockDateTimeTamper?: boolean;
   focusLockUntilTs: number | null;
   first60Enabled: boolean;
   wakeTime: string;
@@ -55,7 +56,8 @@ export type NativeShieldEventName =
   | 'ON_REELS_BLOCKED'
   | 'ON_SESSION_EXPIRED'
   | 'ON_FRICTION_PASSED'
-  | 'ON_FRICTION_CANCELLED';
+  | 'ON_FRICTION_CANCELLED'
+  | 'ON_STRICT_MODE_BLOCKED';
 
 export interface NativeShieldEvent {
   id?: string;
@@ -74,6 +76,7 @@ export function mapNativeEventToUsageType(
     case 'ON_SESSION_EXPIRED':
       return 'session_expired';
     case 'ON_FRICTION_CANCELLED':
+    case 'ON_STRICT_MODE_BLOCKED':
       return 'friction_cancel';
     case 'ON_FRICTION_PASSED':
       return 'open';
@@ -81,7 +84,9 @@ export function mapNativeEventToUsageType(
 }
 
 export interface NativeShieldModuleContract
-  extends Partial<Omit<DistillShieldNativeModule, 'syncShieldConfig'>> {
+  extends Partial<
+    Omit<DistillShieldNativeModule, 'syncShieldConfig' | 'syncPinHash'>
+  > {
   syncShieldConfig(serializedJson: string): Promise<boolean> | boolean;
   syncPinHash?(
     pinHash: string | null,
@@ -146,6 +151,21 @@ export async function syncShieldStateToNative(
     return { persistedToKV: true, syncedToNative: Boolean(ok) };
   } catch {
     return { persistedToKV: true, syncedToNative: false };
+  }
+}
+
+export async function syncPinHashToNative(
+  pinHash: string | null,
+  pinSalt: string | null,
+): Promise<boolean> {
+  const nativeModule = resolveNativeModule();
+  if (!nativeModule?.syncPinHash) {
+    return false;
+  }
+  try {
+    return Boolean(await nativeModule.syncPinHash(pinHash, pinSalt));
+  } catch {
+    return false;
   }
 }
 

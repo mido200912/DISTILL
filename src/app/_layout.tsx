@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AppState, I18nManager, StyleSheet, useColorScheme, View } from 'react-native';
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { getLocales } from 'expo-localization';
@@ -18,8 +18,11 @@ import {
   Cairo_600SemiBold,
   Cairo_700Bold,
 } from '@expo-google-fonts/cairo';
+import { GlobalErrorBoundary } from '@/components/error-boundary';
 import { getDatabase } from '@/data/db';
 import { subscribeToNativeShieldEvents } from '@/data/sync/native-shield-bridge';
+import { isOnboardingCompleted } from '@/features/onboarding';
+import { isStrictPinConfigured } from '@/features/shield/pin-crypto';
 import { seedLocalDevKeyPoolsFromEnv } from '@/features/voice/dev-env-bootstrap';
 import {
   useShieldStore,
@@ -33,8 +36,10 @@ import { getTodayIso } from '@/utils/time';
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {
+  const router = useRouter();
   const systemScheme = useColorScheme();
   const [hydrated, setHydrated] = useState(false);
+  const [checkedOnboarding, setCheckedOnboarding] = useState(false);
 
   const [fontsLoaded] = useFonts({
     Inter_400Regular,
@@ -66,6 +71,11 @@ export default function RootLayout() {
     shieldStore.drainNativeEvents().catch(() => {});
     shieldStore.refreshPermissions().catch(() => {});
     shieldStore.refreshDailyUsageStats(today).catch(() => {});
+    isStrictPinConfigured()
+      .then((configured) => {
+        useShieldStore.getState().setHasPinConfigured(configured).catch(() => {});
+      })
+      .catch(() => {});
 
     setHydrated(true);
   }, [systemScheme]);
@@ -100,8 +110,14 @@ export default function RootLayout() {
   useEffect(() => {
     if (fontsLoaded && hydrated) {
       SplashScreen.hideAsync().catch(() => {});
+      if (!checkedOnboarding) {
+        setCheckedOnboarding(true);
+        if (!isOnboardingCompleted()) {
+          router.replace('/onboarding');
+        }
+      }
     }
-  }, [fontsLoaded, hydrated]);
+  }, [fontsLoaded, hydrated, checkedOnboarding, router]);
 
   if (!fontsLoaded || !hydrated) {
     return (
@@ -112,31 +128,33 @@ export default function RootLayout() {
   }
 
   return (
-    <GestureHandlerRootView
-      style={[styles.root, { backgroundColor: colors.bg.primary }]}
-    >
-      <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: colors.bg.primary },
-        }}
+    <GlobalErrorBoundary>
+      <GestureHandlerRootView
+        style={[styles.root, { backgroundColor: colors.bg.primary }]}
       >
-        <Stack.Screen name="(tabs)" />
-        <Stack.Screen
-          name="focus"
-          options={{ presentation: 'fullScreenModal', animation: 'fade' }}
-        />
-        <Stack.Screen
-          name="voice"
-          options={{ presentation: 'transparentModal', animation: 'slide_from_bottom' }}
-        />
-        <Stack.Screen
-          name="onboarding"
-          options={{ presentation: 'fullScreenModal', gestureEnabled: false }}
-        />
-      </Stack>
-    </GestureHandlerRootView>
+        <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: colors.bg.primary },
+          }}
+        >
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen
+            name="focus"
+            options={{ presentation: 'fullScreenModal', animation: 'fade' }}
+          />
+          <Stack.Screen
+            name="voice"
+            options={{ presentation: 'transparentModal', animation: 'slide_from_bottom' }}
+          />
+          <Stack.Screen
+            name="onboarding"
+            options={{ presentation: 'fullScreenModal', gestureEnabled: false }}
+          />
+        </Stack>
+      </GestureHandlerRootView>
+    </GlobalErrorBoundary>
   );
 }
 

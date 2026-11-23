@@ -30,8 +30,8 @@ class ReelsBlockerAccessibilityService : AccessibilityService() {
 
     val config = ShieldPrefsStore.loadConfig(this) ?: return
 
-    // Phase 5 Extension Hook: StrictModeGuard Settings/Uninstall interception (inactive in Phase 4)
-    if (onStrictModeWindowHook(pkg, event.eventType, config)) {
+    // Phase 5: StrictModeGuard surgical tamper protection (never blocks general Settings)
+    if (onStrictModeWindowHook(pkg, event, config)) {
       return
     }
 
@@ -95,16 +95,90 @@ class ReelsBlockerAccessibilityService : AccessibilityService() {
   }
 
   /**
-   * Phase 5 extension hook reserved for StrictModeGuard (Settings / App Info / Uninstall guard).
-   * Intentionally returns `false` in Phase 4 so hard lockouts are not activated prematurely.
+   * Surgical anti-tamper check: inspects ONLY structural headers/content-descriptions
+   * inside Android Settings / Package Installer (explicitly skipping passwords & editables).
    */
-  @Suppress("UNUSED_PARAMETER")
   private fun onStrictModeWindowHook(
     packageName: String,
-    eventType: Int,
+    event: AccessibilityEvent,
     config: ShieldConfigSnapshot,
   ): Boolean {
-    return false
+    val now = System.currentTimeMillis()
+    if (!StrictModeGuard.isStrictModeActive(config, now)) {
+      return false
+    }
+    if (!StrictModeGuard.isSettingsOrInstallerPackage(packageName)) {
+      return false
+    }
+
+    val hints = mutableListOf<String>()
+    event.contentDescription?.toString()?.let { if (it.isNotBlank()) hints.add(it) }
+
+    val root = rootInActiveWindow
+    if (root != null) {
+      collectNonSensitiveSettingsHints(root, hints)
+    }
+
+    val reason = StrictModeGuard.detectTamperAttempt(
+      packageName = packageName,
+      className = event.className?.toString(),
+      structuralHints = hints,
+      config = config,
+      nowMs = now,
+    ) ?: return false
+
+    if (now - lastBackTriggerMs >= BACK_DEBOUNCE_MS) {
+      lastBackTriggerMs = now
+      performGlobalAction(GLOBAL_ACTION_BACK)
+      ShieldEventBus.emit(
+        context = this,
+        type = ShieldEventBus.EVENT_STRICT_MODE_BLOCKED,
+        packageName = packageName,
+        durationSec = 0,
+        timestamp = now,
+      )
+      if (UsageTracker.hasOverlayPermission(this)) {
+        FrictionOverlayService.requestStrictModeOverlay(this, reason.name)
+      }
+    }
+    return true
+  }
+
+  /**
+   * Collects ONLY non-password, non-editable structural label hints (capped to 40 nodes)
+   * when Android Settings or PackageInstaller is in the foreground.
+   */
+  private fun collectNonSensitiveSettingsHints(
+    root: AccessibilityNodeInfo,
+    out: MutableList<String>,
+  ) {
+    val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+    queue.add(root to 0)
+    var visited = 0
+    while (queue.isNotEmpty() && visited < 40) {
+      val (node, depth) = queue.removeFirst()
+      visited += 1
+      if (node.isPassword || node.isEditable) continue
+
+      node.viewIdResourceName?.let { out.add(it) }
+      node.contentDescription?.toString()?.let { if (it.isNotBlank()) out.add(it) }
+      // For system Settings headers only (TextView/Button class, non-editable, non-password),
+      // inspect package/title markers without ever persisting or logging.
+      val cls = node.className?.toString() ?: ""
+      if (cls.endsWith("TextView") || cls.endsWith("Button")) {
+        node.text?.toString()?.let { label ->
+          if (label.length <= 64) out.add(label)
+        }
+      }
+
+      if (depth < 8) {
+        val count = node.childCount
+        for (i in 0 until count) {
+          val child = node.getChild(i) ?: continue
+          queue.add(child to (depth + 1))
+        }
+      }
+    }
   }
 
   /**

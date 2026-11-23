@@ -76,12 +76,18 @@ function applyDistillShieldManifest(manifest) {
   }
   manifest.manifest.queries = queries;
 
-  // 3. Application services & BootCompletedReceiver
+  // 3. Application hardening + services & BootCompletedReceiver
   const apps = manifest.manifest.application || [];
   if (apps.length === 0) {
     throw new Error('AndroidManifest is missing <application> element.');
   }
   const mainApp = apps[0];
+  // Security hardening: prevent ADB backup extraction & cleartext HTTP traffic
+  mainApp.$ = {
+    ...(mainApp.$ || {}),
+    'android:allowBackup': 'false',
+    'android:usesCleartextTraffic': 'false',
+  };
   const services = mainApp.service || [];
 
   const upsertService = (name, definition) => {

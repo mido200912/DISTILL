@@ -271,12 +271,17 @@ describe('Phase 4: Expo Config Plugin Manifest Hardening & Idempotency', () => {
     expect(perms).not.toContain('android.permission.QUERY_ALL_PACKAGES');
 
     const app = twice.manifest.application?.[0] as unknown as {
+      $: Record<string, string>;
       service: Array<{
         $: Record<string, string>;
         property?: Array<{ $: Record<string, string> }>;
       }>;
       receiver: Array<{ $: Record<string, string> }>;
     };
+
+    // Phase 5 manifest security hardening
+    expect(app.$['android:allowBackup']).toBe('false');
+    expect(app.$['android:usesCleartextTraffic']).toBe('false');
 
     expect(app.service).toHaveLength(3);
     const fgs = app.service.find(

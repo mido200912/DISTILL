@@ -17,6 +17,10 @@ object ShieldPrefsStore {
   private const val KEY_DAILY_OPENS_DATE = "daily_opens_date"
   private const val KEY_DAILY_OPENS_MAP = "daily_opens_map"
   private const val KEY_SESSION_EXPIRY_MAP = "session_expiry_map"
+  private const val KEY_PIN_HASH = "strict_pin_hash"
+  private const val KEY_PIN_SALT = "strict_pin_salt"
+  private const val KEY_PIN_FAILED_ATTEMPTS = "strict_pin_failed_attempts"
+  private const val KEY_PIN_LOCKOUT_UNTIL = "strict_pin_lockout_until"
   private const val MAX_QUEUED_EVENTS = 250
 
   private val lock = Any()
@@ -160,6 +164,84 @@ object ShieldPrefsStore {
         map.put(packageName, expiryMs)
       }
       p.edit().putString(KEY_SESSION_EXPIRY_MAP, map.toString()).apply()
+    }
+  }
+
+  /**
+   * Stores ONLY the PBKDF2-HMAC-SHA256 derived hash and random salt (never plaintext PIN).
+   */
+  fun savePinHashAndSalt(context: Context, pinHash: String?, pinSalt: String?): Boolean {
+    synchronized(lock) {
+      val editor = prefs(context).edit()
+      if (pinHash.isNullOrBlank() || pinSalt.isNullOrBlank()) {
+        editor.remove(KEY_PIN_HASH).remove(KEY_PIN_SALT)
+          .remove(KEY_PIN_FAILED_ATTEMPTS).remove(KEY_PIN_LOCKOUT_UNTIL)
+      } else {
+        editor.putString(KEY_PIN_HASH, pinHash.trim())
+          .putString(KEY_PIN_SALT, pinSalt.trim())
+          .remove(KEY_PIN_FAILED_ATTEMPTS).remove(KEY_PIN_LOCKOUT_UNTIL)
+      }
+      editor.apply()
+      return true
+    }
+  }
+
+  fun getPinHashAndSalt(context: Context): Pair<String, String>? {
+    synchronized(lock) {
+      val p = prefs(context)
+      val hash = p.getString(KEY_PIN_HASH, null)?.trim()
+      val salt = p.getString(KEY_PIN_SALT, null)?.trim()
+      if (hash.isNullOrEmpty() || salt.isNullOrEmpty()) return null
+      return hash to salt
+    }
+  }
+
+  fun getPinLockoutState(context: Context): Pair<Int, Long?> {
+    synchronized(lock) {
+      val p = prefs(context)
+      val attempts = p.getInt(KEY_PIN_FAILED_ATTEMPTS, 0).coerceAtLeast(0)
+      val until = p.getLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
+      return attempts to (if (until > 0L) until else null)
+    }
+  }
+
+  fun recordPinFailure(context: Context, failedAttempts: Int, lockoutUntilMs: Long?) {
+    synchronized(lock) {
+      val editor = prefs(context).edit()
+        .putInt(KEY_PIN_FAILED_ATTEMPTS, failedAttempts.coerceAtLeast(0))
+      if (lockoutUntilMs != null && lockoutUntilMs > 0L) {
+        editor.putLong(KEY_PIN_LOCKOUT_UNTIL, lockoutUntilMs)
+      } else {
+        editor.remove(KEY_PIN_LOCKOUT_UNTIL)
+      }
+      editor.apply()
+    }
+  }
+
+  fun resetPinFailures(context: Context) {
+    synchronized(lock) {
+      prefs(context).edit()
+        .remove(KEY_PIN_FAILED_ATTEMPTS)
+        .remove(KEY_PIN_LOCKOUT_UNTIL)
+        .apply()
+    }
+  }
+
+  /**
+   * Clears active strict mode & focus lock flags inside synced config after verified PIN unlock.
+   */
+  fun clearStrictLockInConfig(context: Context) {
+    synchronized(lock) {
+      val p = prefs(context)
+      val raw = p.getString(KEY_CONFIG_JSON, null) ?: return
+      try {
+        val obj = JSONObject(raw)
+        obj.put("strictModeEnabled", false)
+        obj.put("strictModeUntilTs", JSONObject.NULL)
+        obj.put("focusLockUntilTs", JSONObject.NULL)
+        p.edit().putString(KEY_CONFIG_JSON, obj.toString()).apply()
+      } catch (_: Exception) {
+      }
     }
   }
 }

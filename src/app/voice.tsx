@@ -42,6 +42,12 @@ import { getVoiceCopy } from '@/features/voice/copy';
 import { VoicePipelineError } from '@/features/voice/errors';
 import { transcribeAudioWithGroq } from '@/features/voice/groq-stt';
 import { getPoolReadiness } from '@/features/voice/key-pool';
+import {
+  listOfflineVoiceDrafts,
+  removeOfflineVoiceDraft,
+  saveOfflineVoiceDraft,
+  type OfflineVoiceDraft,
+} from '@/features/voice/offline-drafts';
 import { generateStructuredVoicePlan } from '@/features/voice/planner-gateway';
 import {
   useTaskStore,
@@ -93,9 +99,13 @@ export default function VoicePlanModalScreen() {
   const [applyLockWindow, setApplyLockWindow] = useState(true);
   const [needsApiKey, setNeedsApiKey] = useState(false);
   const [poolCounts, setPoolCounts] = useState({ groqReady: 0, openRouterReady: 0 });
+  const [offlineDrafts, setOfflineDrafts] = useState<OfflineVoiceDraft[]>([]);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [draftSavedNotice, setDraftSavedNotice] = useState(false);
   const activeTempUriRef = useRef<string | null>(null);
 
   const refreshPoolBadge = () => {
+    setOfflineDrafts(listOfflineVoiceDrafts());
     Promise.all([getPoolReadiness('groq'), getPoolReadiness('openrouter')])
       .then(([g, o]) => {
         setPoolCounts({ groqReady: g.readyCount, openRouterReady: o.readyCount });
@@ -243,6 +253,10 @@ export default function VoicePlanModalScreen() {
         },
       });
       const res = setDraftPlan(result.plan);
+      if (activeDraftId) {
+        removeOfflineVoiceDraft(activeDraftId);
+        setActiveDraftId(null);
+      }
       refreshPoolBadge();
       if (res.ok) {
         setStep('preview');
@@ -489,7 +503,36 @@ export default function VoicePlanModalScreen() {
               <PressableScale
                 haptic="selection"
                 onPress={() => {
+                  const saved = saveOfflineVoiceDraft(editableTranscript);
+                  if (saved) {
+                    setDraftSavedNotice(true);
+                    setOfflineDrafts(listOfflineVoiceDrafts());
+                  }
+                }}
+                style={[
+                  styles.recordAgainBtn,
+                  {
+                    backgroundColor: colors.bg.surface,
+                    borderColor: colors.border.subtle,
+                  },
+                ]}
+              >
+                <ThemedText variant="caption" colorRole="secondary">
+                  {draftSavedNotice
+                    ? isRTL
+                      ? 'تم الحفظ أوفلاين'
+                      : 'Saved offline'
+                    : isRTL
+                      ? 'حفظ أوفلاين'
+                      : 'Save offline'}
+                </ThemedText>
+              </PressableScale>
+
+              <PressableScale
+                haptic="selection"
+                onPress={() => {
                   setStatus('idle', null);
+                  setDraftSavedNotice(false);
                   setStep('capture');
                 }}
                 style={[
@@ -502,9 +545,6 @@ export default function VoicePlanModalScreen() {
                 ]}
               >
                 <RotateCcw color={colors.text.secondary} size={15} />
-                <ThemedText variant="subhead" colorRole="secondary">
-                  {copy.recordAgain}
-                </ThemedText>
               </PressableScale>
 
               <PressableScale
@@ -525,6 +565,41 @@ export default function VoicePlanModalScreen() {
                 </ThemedText>
               </PressableScale>
             </View>
+
+            {offlineDrafts.length > 0 ? (
+              <View style={styles.draftsStrip}>
+                <ThemedText variant="caption" colorRole="muted">
+                  {isRTL ? 'مسودات محفوظة أوفلاين:' : 'Saved offline drafts:'}
+                </ThemedText>
+                {offlineDrafts.slice(0, 3).map((d) => (
+                  <PressableScale
+                    key={d.id}
+                    haptic="selection"
+                    onPress={() => {
+                      setEditableTranscript(d.text);
+                      setActiveDraftId(d.id);
+                      setDraftSavedNotice(false);
+                    }}
+                    style={[
+                      styles.draftChip,
+                      {
+                        backgroundColor: colors.bg.surface,
+                        borderColor: colors.border.subtle,
+                      },
+                    ]}
+                  >
+                    <ThemedText
+                      variant="caption"
+                      colorRole="secondary"
+                      numberOfLines={1}
+                      autoDirection
+                    >
+                      {d.text}
+                    </ThemedText>
+                  </PressableScale>
+                ))}
+              </View>
+            ) : null}
           </View>
         ) : (
           <View style={styles.captureCenter}>
@@ -773,5 +848,15 @@ const styles = StyleSheet.create({
   },
   tabular: {
     fontVariant: ['tabular-nums'],
+  },
+  draftsStrip: {
+    gap: SPACING.xs,
+  },
+  draftChip: {
+    borderWidth: 1,
+    borderRadius: RADIUS.sm,
+    borderCurve: 'continuous',
+    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.sm,
   },
 });

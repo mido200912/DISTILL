@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import {
+  AlertTriangle,
   CheckCircle2,
   EyeOff,
+  Lock,
   Plus,
   Scissors,
   Shield,
   ShieldAlert,
+  SlidersHorizontal,
   Timer,
 } from 'lucide-react-native';
 import { EmptyState } from '@/components/empty-state';
@@ -16,16 +20,26 @@ import { PressableScale } from '@/components/pressable-scale';
 import { ThemedText } from '@/components/themed-text';
 import type { ShieldRule } from '@/data/db/schema';
 import { openNativeSettings } from '@/data/sync/native-shield-bridge';
-import { getShieldCopy, RuleEditorSheet } from '@/features/shield';
+import {
+  getShieldCopy,
+  isStrictModeCurrentlyActive,
+  RuleEditorSheet,
+  StrictModeSheet,
+} from '@/features/shield';
 import { useShieldStore, useThemeStore } from '@/stores';
 import { getRowDirection, RADIUS, SPACING } from '@/theme';
 
 export default function ShieldScreen() {
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors, isRTL, language } = useThemeStore();
   const {
     rules,
     permissions,
+    strictModeEnabled,
+    strictModeUntilTs,
+    blockDateTimeTamper,
+    focusLockUntilTs,
     grayscaleInDeepWork,
     refreshPermissions,
     upsertRule,
@@ -38,7 +52,24 @@ export default function ShieldScreen() {
   const rowDir = getRowDirection(isRTL);
 
   const [sheetVisible, setSheetVisible] = useState(false);
+  const [strictSheetVisible, setStrictSheetVisible] = useState(false);
   const [editingRule, setEditingRule] = useState<ShieldRule | null>(null);
+
+  const strictActive = isStrictModeCurrentlyActive({
+    strictModeEnabled,
+    strictModeUntilTs,
+    focusLockUntilTs,
+    blockDateTimeTamper,
+  });
+
+  const hasEnabledRules = rules.some((r) => r.is_enabled);
+  const missingCriticalPermission =
+    hasEnabledRules && (!permissions.accessibility || !permissions.overlay);
+
+  const strictRemainingMins =
+    strictModeUntilTs && strictModeUntilTs > Date.now()
+      ? Math.max(1, Math.ceil((strictModeUntilTs - Date.now()) / 60_000))
+      : 0;
 
   useEffect(() => {
     refreshPermissions().catch(() => {});
@@ -103,24 +134,146 @@ export default function ShieldScreen() {
             </ThemedText>
           </View>
 
-          <PressableScale
-            testID="shield-add-app-btn"
-            haptic="light"
-            onPress={handleOpenAdd}
+          <View style={[styles.headerActions, { flexDirection: rowDir }]}>
+            <PressableScale
+              testID="shield-wizard-btn"
+              accessibilityLabel="Setup wizard"
+              haptic="selection"
+              onPress={() => router.push('/onboarding')}
+              style={[
+                styles.wizardBtn,
+                {
+                  backgroundColor: colors.bg.surface,
+                  borderColor: colors.border.subtle,
+                },
+              ]}
+            >
+              <SlidersHorizontal
+                color={colors.text.secondary}
+                size={16}
+                strokeWidth={1.8}
+              />
+            </PressableScale>
+
+            <PressableScale
+              testID="shield-add-app-btn"
+              haptic="light"
+              onPress={handleOpenAdd}
+              style={[
+                styles.addBtn,
+                {
+                  backgroundColor: colors.accent.focus,
+                  flexDirection: rowDir,
+                },
+              ]}
+            >
+              <Plus color="#FFFFFF" size={16} strokeWidth={2.4} />
+              <ThemedText variant="subhead" style={styles.whiteText}>
+                {copy.addAppRule}
+              </ThemedText>
+            </PressableScale>
+          </View>
+        </View>
+
+        {/* Permission Revocation Recovery Banner */}
+        {missingCriticalPermission ? (
+          <View
+            testID="permission-revocation-banner"
             style={[
-              styles.addBtn,
+              styles.revokedBanner,
               {
-                backgroundColor: colors.accent.focus,
+                backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                borderColor: colors.status.warning,
                 flexDirection: rowDir,
               },
             ]}
           >
-            <Plus color="#FFFFFF" size={16} strokeWidth={2.4} />
-            <ThemedText variant="subhead" style={styles.whiteText}>
-              {copy.addAppRule}
+            <AlertTriangle color={colors.status.warning} size={17} />
+            <ThemedText
+              variant="caption"
+              colorRole="warning"
+              style={styles.flexOne}
+            >
+              {isRTL
+                ? 'أوقف أندرويد أحد أذونات الدرع. أعد التفعيل لاستمرار الحماية.'
+                : 'Android paused a required Shield permission. Restore it to keep blocking active.'}
             </ThemedText>
-          </PressableScale>
-        </View>
+            <PressableScale
+              haptic="light"
+              onPress={() => {
+                openNativeSettings(
+                  !permissions.accessibility ? 'accessibility' : 'overlay',
+                ).catch(() => {});
+              }}
+              style={[
+                styles.restorePill,
+                { backgroundColor: colors.status.warning },
+              ]}
+            >
+              <ThemedText variant="caption" style={{ color: '#0A0A0A' }}>
+                {isRTL ? 'استعادة' : 'Restore'}
+              </ThemedText>
+            </PressableScale>
+          </View>
+        ) : null}
+
+        {/* Strict Mode Control Card */}
+        <PressableScale
+          testID="strict-mode-card"
+          haptic="selection"
+          onPress={() => setStrictSheetVisible(true)}
+          style={[
+            styles.strictCard,
+            {
+              backgroundColor: strictActive
+                ? colors.accent.focusSoft
+                : colors.bg.surface,
+              borderColor: strictActive
+                ? colors.accent.focus
+                : colors.border.subtle,
+              flexDirection: rowDir,
+            },
+          ]}
+        >
+          <View
+            style={[
+              styles.strictIconWrap,
+              {
+                backgroundColor: strictActive
+                  ? colors.accent.focus
+                  : colors.bg.elevated,
+              },
+            ]}
+          >
+            <Lock
+              color={strictActive ? '#FFFFFF' : colors.accent.focus}
+              size={18}
+              strokeWidth={2}
+            />
+          </View>
+          <View style={styles.flexOne}>
+            <ThemedText
+              variant="headline"
+              colorRole={strictActive ? 'focus' : 'primary'}
+              style={{ textAlign: isRTL ? 'right' : 'left' }}
+            >
+              {isRTL ? 'الوضع الصارم' : 'Strict Mode'}
+            </ThemedText>
+            <ThemedText
+              variant="caption"
+              colorRole="secondary"
+              style={{ textAlign: isRTL ? 'right' : 'left' }}
+            >
+              {strictActive
+                ? isRTL
+                  ? `قفل الحماية نشط · متبقي ~${strictRemainingMins} دقيقة`
+                  : `Tamper protection active · ~${strictRemainingMins}m remaining`
+                : isRTL
+                  ? 'امنع تعطيل الدرع أو إزالة التطبيق أثناء ساعات التركيز.'
+                  : 'Block disabling shields or uninstalling DISTILL during focus windows.'}
+            </ThemedText>
+          </View>
+        </PressableScale>
 
         {/* Compact Android Engine Permission Status Strip */}
         <View
@@ -285,8 +438,10 @@ export default function ShieldScreen() {
                   </View>
 
                   <Switch
+                    disabled={strictActive}
                     value={rule.is_enabled}
                     onValueChange={(next) => {
+                      if (strictActive) return;
                       Haptics.selectionAsync().catch(() => {});
                       toggleRule(rule.package_name, next).catch(() => {});
                     }}
@@ -369,9 +524,18 @@ export default function ShieldScreen() {
         onSave={(rule) => {
           upsertRule(rule).catch(() => {});
         }}
-        onDelete={(pkg) => {
-          removeRule(pkg).catch(() => {});
-        }}
+        onDelete={
+          strictActive
+            ? undefined
+            : (pkg) => {
+                removeRule(pkg).catch(() => {});
+              }
+        }
+      />
+
+      <StrictModeSheet
+        visible={strictSheetVisible}
+        onClose={() => setStrictSheetVisible(false)}
       />
     </View>
   );
@@ -391,6 +555,49 @@ const styles = StyleSheet.create({
   headerText: {
     flex: 1,
     gap: SPACING.xxs,
+  },
+  headerActions: {
+    alignItems: 'center',
+    gap: SPACING.xs,
+  },
+  wizardBtn: {
+    width: 40,
+    height: 40,
+    borderWidth: 1,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  revokedBanner: {
+    borderWidth: 1,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    padding: SPACING.md,
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  restorePill: {
+    borderRadius: RADIUS.sm,
+    borderCurve: 'continuous',
+    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.md,
+  },
+  strictCard: {
+    borderWidth: 1,
+    borderRadius: RADIUS.lg,
+    borderCurve: 'continuous',
+    padding: SPACING.base,
+    alignItems: 'center',
+    gap: SPACING.md,
+  },
+  strictIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: RADIUS.md,
+    borderCurve: 'continuous',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   addBtn: {
     borderRadius: RADIUS.md,
