@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { I18nManager, StyleSheet, useColorScheme, View } from 'react-native';
+import { AppState, I18nManager, StyleSheet, useColorScheme, View } from 'react-native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
@@ -19,6 +19,7 @@ import {
   Cairo_700Bold,
 } from '@expo-google-fonts/cairo';
 import { getDatabase } from '@/data/db';
+import { subscribeToNativeShieldEvents } from '@/data/sync/native-shield-bridge';
 import { seedLocalDevKeyPoolsFromEnv } from '@/features/voice/dev-env-bootstrap';
 import {
   useShieldStore,
@@ -60,8 +61,35 @@ export default function RootLayout() {
     useVoicePlanStore.getState().hydrateSessions();
     seedLocalDevKeyPoolsFromEnv().catch(() => {});
 
+    // Drain any background Shield events & refresh permissions/usage on startup
+    const shieldStore = useShieldStore.getState();
+    shieldStore.drainNativeEvents().catch(() => {});
+    shieldStore.refreshPermissions().catch(() => {});
+    shieldStore.refreshDailyUsageStats(today).catch(() => {});
+
     setHydrated(true);
   }, [systemScheme]);
+
+  // Keep native Shield event bus + foreground resume drain active
+  useEffect(() => {
+    const unsubscribeEvents = subscribeToNativeShieldEvents((event) => {
+      useShieldStore.getState().ingestNativeEvent(event);
+    });
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        const shield = useShieldStore.getState();
+        shield.drainNativeEvents().catch(() => {});
+        shield.refreshPermissions().catch(() => {});
+        shield.refreshDailyUsageStats(getTodayIso()).catch(() => {});
+      }
+    });
+
+    return () => {
+      unsubscribeEvents();
+      appStateSub.remove();
+    };
+  }, []);
 
   useEffect(() => {
     if (I18nManager.isRTL !== isRTL) {

@@ -22,7 +22,7 @@ export function insertUsageEvent(
   };
 
   db.runSync(
-    `INSERT INTO usage_events (id, package_name, event_type, duration_sec, timestamp)
+    `INSERT OR IGNORE INTO usage_events (id, package_name, event_type, duration_sec, timestamp)
      VALUES (?, ?, ?, ?, ?)`,
     event.id,
     event.package_name,

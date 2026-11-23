@@ -23,6 +23,7 @@ export default defineConfig({
         rootDir,
         'src/test/shims/expo-file-system.ts',
       ),
+      expo: path.resolve(rootDir, 'src/test/shims/expo.ts'),
     },
   },
   test: {

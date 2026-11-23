@@ -52,6 +52,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
         imageWidth: 160,
       },
     ],
+    './plugins/with-distill-shield.js',
   ],
   extra: {
     supportsRTL: true,

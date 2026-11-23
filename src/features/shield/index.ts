@@ -1,2 +1,3 @@
-// Phase 4 & 5: Anti-Scrolling Rules UI, Friction Overlay config, Reels Blocker & Strict Mode
-export {};
+export * from './copy';
+export * from './shield-evaluator';
+export { RuleEditorSheet } from './components/rule-editor-sheet';

@@ -1,0 +1,3 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Permissions, services, and receivers are injected cleanly via plugins/with-distill-shield.ts -->
+</manifest>

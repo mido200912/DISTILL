@@ -258,5 +258,20 @@ Note on mapping between AI JSON and SQLite `tasks.block_type`:
 - **2-Tab 5-Slot AI Settings UI (`ai-settings-sheet.tsx`) & Voice Pool Badge (`voice.tsx`):**
   - Segmented tabs (`Groq · Voice to Text` / `OpenRouter · AI Plan`), 5 masked slots per tab with live status dots/pills, OpenRouter model chain inputs, Reset Pool Status action, and live `Groq X/5 · OpenRouter Y/5` badge on `/voice`.
 
+---
+
+## 9. Phase 4 Native Android Shield Engine & Config Plugin (Implemented)
+- **Local Kotlin Expo Module (`modules/distill-shield/`):**
+  - `DistillShieldModule.kt` (SDK 58 `expo-module-gradle-plugin`): exposes `syncShieldConfig`, `drainPendingEvents`, `getDailyUsageStats`, `getInstalledLaunchableApps`, `getPermissionStatus`, `startShieldService`/`stopShieldService`, settings launchers, and live `onShieldEvent` emitter.
+  - `ShieldPrefsStore.kt`: `MODE_PRIVATE` `distill_shield_prefs` storing synced rules, daily open counters, active session expiry timestamps, and a 250-event capped offline event queue drained + deduplicated (`INSERT OR IGNORE`) into SQLite `usage_events` on app boot/resume.
+  - `ReelsBlockerAccessibilityService.kt`: surgical Reels/Shorts blocker matching `blocked_nodes.json` with 600ms debounce, zero `node.text`/`node.isPassword` access, bounded BFS, and Phase 5 `onStrictModeWindowHook` extension point.
+  - `FrictionOverlayService.kt`: pure `#000000` OLED `TYPE_APPLICATION_OVERLAY` 10-second breathing ring (`CountdownRingView`, EN/AR localized), Close App / Continue for X min actions, auto-minimize on session expiry, and non-bypassable hard-block screen for Focus Lock / First-60 / Outside Window / Daily Cap.
+  - `ShieldForegroundService.kt` + `BootCompletedReceiver.kt`: Android 14+ `specialUse` FGS + boot/update restart with explicit `intent.action` validation.
+  - `UsageTracker.kt`: `UsageStatsManager.queryEvents` screen time + open counts + `PackageManager` launchable apps + permission/grayscale settings openers.
+- **Expo Config Plugin (`plugins/with-distill-shield.ts`):** Wired in `app.config.ts`; idempotently injects permissions, scoped `<queries>` (no `QUERY_ALL_PACKAGES`), `exported="false"` services, `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`, `BootCompletedReceiver`, and generates `res/xml/distill_accessibility_config.xml`.
+- **Remote Config (`src/data/sync/blocked-nodes-updater.ts`):** HTTPS-only + Zod-validated `blocked_nodes.json` updater with MMKV cache & offline bundled fallback.
+- **Shield & Analytics UI (`src/app/(tabs)/shield.tsx`, `src/app/(tabs)/analytics.tsx`):** Live Android permission pills, zero-dummy-data App Rule cards + frosted `RuleEditorSheet`, Grayscale helper, and live SQLite + `UsageTracker` telemetry.
+
+
 
 

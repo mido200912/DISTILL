@@ -12,19 +12,28 @@ import {
 } from '@/data/db';
 import { getKVStore, KV_KEYS } from '@/data/storage/kv-store';
 import {
+  DEFAULT_PERMISSION_STATUS,
+  drainPendingNativeEvents,
   getBlockedNodesConfig,
+  getNativeDailyUsageStats,
+  getNativePermissionStatus,
   mapNativeEventToUsageType,
   syncShieldStateToNative,
+  type NativeAppUsageStat,
   type NativeShieldEvent,
+  type NativeShieldPermissionStatus,
   type NativeShieldSyncPayload,
 } from '@/data/sync/native-shield-bridge';
 import { createId } from '@/utils/id';
-import { DEFAULT_WAKE_TIME, isValidHHMM } from '@/utils/time';
+import { DEFAULT_WAKE_TIME, getTodayIso, isValidHHMM } from '@/utils/time';
+import { useThemeStore } from './use-theme-store';
 
 export interface ShieldState {
   rules: ShieldRule[];
   todayEvents: UsageEvent[];
   summary: DailyShieldSummary;
+  permissions: NativeShieldPermissionStatus;
+  dailyUsageStats: NativeAppUsageStat[];
   strictModeEnabled: boolean;
   strictModeUntilTs: number | null;
   focusLockUntilTs: number | null;
@@ -34,6 +43,9 @@ export interface ShieldState {
   hasPinConfigured: boolean;
   lastSyncedAt: number | null;
   hydrateShield: () => void;
+  refreshPermissions: () => Promise<NativeShieldPermissionStatus>;
+  refreshDailyUsageStats: (dateIso?: string) => Promise<NativeAppUsageStat[]>;
+  drainNativeEvents: () => Promise<number>;
   upsertRule: (rule: ShieldRule) => Promise<void>;
   toggleRule: (packageName: string, isEnabled: boolean) => Promise<void>;
   removeRule: (packageName: string) => Promise<void>;
@@ -68,6 +80,8 @@ export const useShieldStore = create<ShieldState>((set, get) => ({
   rules: [],
   todayEvents: [],
   summary: EMPTY_SUMMARY,
+  permissions: DEFAULT_PERMISSION_STATUS,
+  dailyUsageStats: [],
   strictModeEnabled: false,
   strictModeUntilTs: null,
   focusLockUntilTs: null,
@@ -97,12 +111,52 @@ export const useShieldStore = create<ShieldState>((set, get) => ({
     });
   },
 
+  refreshPermissions: async () => {
+    const permissions = await getNativePermissionStatus();
+    set({ permissions });
+    return permissions;
+  },
+
+  refreshDailyUsageStats: async (dateIso = getTodayIso()) => {
+    const stats = await getNativeDailyUsageStats(dateIso);
+    set({ dailyUsageStats: stats });
+    return stats;
+  },
+
+  drainNativeEvents: async () => {
+    const pending = await drainPendingNativeEvents();
+    if (pending.length === 0) {
+      return 0;
+    }
+
+    for (const ev of pending) {
+      insertUsageEvent({
+        id: ev.id && ev.id.trim().length > 0 ? ev.id : createId('evt'),
+        package_name: ev.packageName,
+        event_type: mapNativeEventToUsageType(ev.type),
+        duration_sec: ev.durationSec,
+        timestamp: ev.timestamp,
+      });
+    }
+
+    const todayEvents = listUsageEventsSince(startOfTodayTimestamp());
+    set({
+      todayEvents,
+      summary: summarizeUsageEvents(todayEvents),
+    });
+
+    return pending.length;
+  },
+
   buildNativePayload: () => {
     const kv = getKVStore();
     const state = get();
+    const language = useThemeStore.getState().language;
+
     return {
       schemaVersion: 1,
       syncedAt: Date.now(),
+      language,
       rules: state.rules,
       strictModeEnabled: state.strictModeEnabled,
       strictModeUntilTs: state.strictModeUntilTs,
@@ -206,7 +260,7 @@ export const useShieldStore = create<ShieldState>((set, get) => ({
 
   ingestNativeEvent: (event) => {
     const inserted = insertUsageEvent({
-      id: createId('evt'),
+      id: event.id && event.id.trim().length > 0 ? event.id : createId('evt'),
       package_name: event.packageName,
       event_type: mapNativeEventToUsageType(event.type),
       duration_sec: event.durationSec,
