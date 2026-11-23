@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "updated_at": "2026-11-23T00:00:00Z",
+  "targets": {
+    "com.instagram.android": {
+      "app_label": "Instagram",
+      "blocked_view_ids": [
+        "com.instagram.android:id/clips_viewer_view_pager",
+        "com.instagram.android:id/clips_video_container",
+        "com.instagram.android:id/reel_viewer_root"
+      ],
+      "blocked_tab_ids": [
+        "com.instagram.android:id/clips_tab"
+      ],
+      "blocked_content_descriptions": [
+        "Reels",
+        "ريلز"
+      ]
+    },
+    "com.google.android.youtube": {
+      "app_label": "YouTube",
+      "blocked_view_ids": [
+        "com.google.android.youtube:id/reel_recycler",
+        "com.google.android.youtube:id/reel_watch_fragment_root",
+        "com.google.android.youtube:id/shorts_player_view"
+      ],
+      "blocked_tab_ids": [
+        "com.google.android.youtube:id/pivot_bar_shorts_tab"
+      ],
+      "blocked_content_descriptions": [
+        "Shorts",
+        "فيديوهات Shorts"
+      ]
+    },
+    "com.facebook.katana": {
+      "app_label": "Facebook",
+      "blocked_view_ids": [
+        "com.facebook.katana:id/reels_viewer_container",
+        "com.facebook.katana:id/fb_shorts_viewer_container"
+      ],
+      "blocked_tab_ids": [],
+      "blocked_content_descriptions": [
+        "Reels",
+        "مقاطع ريلز"
+      ]
+    }
+  }
+}

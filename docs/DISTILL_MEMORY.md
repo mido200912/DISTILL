@@ -1,0 +1,207 @@
+# DISTILL — Persistent Architecture & Design Memory
+
+> **Purpose:** Single source of truth for DISTILL's 4-layer architecture, SQLite schema, design tokens, AI schemas, native Android sync contracts, and verified Expo SDK 58 API constraints. Keep updated across all sessions and phases.
+> **Note on MCP tools:** `memory` / `context7` / `sequential-thinking` / `semgrep` MCP servers were not mounted in this session; this file serves as the persistent repository-backed knowledge graph alongside live npm/web SDK verification.
+
+---
+
+## 1. System Overview & 4-Layer Architecture
+
+**Application:** DISTILL — Minimalist productivity & digital wellbeing mobile app (Android-first native enforcement, cross-platform RN UI).
+
+### Layer 1: Presentation & State (React Native + TypeScript)
+- **Runtime:** Expo SDK 58 (`expo@58.0.26`), New Architecture (Fabric + TurboModules), Expo Prebuild / Development Build (`expo-dev-client`). **Never target Expo Go** (requires custom Kotlin Native Modules & Nitro C++ MMKV).
+- **Navigation:** Expo Router (`src/app/` routes-only; feature UI in `src/features/`).
+- **Animation & Feedback:** `react-native-reanimated`, `react-native-gesture-handler`, `expo-haptics`, `expo-blur`.
+- **Feature Modules:** `src/features/{planner,shield,voice,analytics,onboarding}`
+- **State Stores (Zustand v5):**
+  - `useThemeStore` — dark/light/system mode, language (`en` | `ar` | `system`), RTL direction, active `DISTILL_COLORS` palette.
+  - `useTaskStore` — 1+2 Rule enforcement (max 1 `highlight`, max 2 `secondary`, unlimited `backlog`), CRUD synced to SQLite.
+  - `useTimelineStore` — 3-Block Timeline (`deep` | `shallow` | `buffer`), wake/sleep schedule, live 20% Buffer Engine calculations, First-60-Minutes Shield state.
+  - `useShieldStore` — tracked app rules (`shield_rules`), strict mode state, allowed scrolling window, usage metrics, immediate sync to Android `SharedPreferences` via Native Bridge.
+  - `useVoicePlanStore` — audio capture state, editable transcript, Zod-validated AI plan draft, voice session history persisted to SQLite.
+
+### Layer 2: Local-First Data & Native Sync
+- **Relational DB (`expo-sqlite` 58.x):** Synchronous JSI `openDatabaseSync('distill.db')` with `PRAGMA journal_mode = WAL;` and `PRAGMA foreign_keys = ON;`. Versioned migrations via `PRAGMA user_version`. Zero hardcoded dummy data; clean empty states + guided onboarding.
+- **Fast KV Store (`react-native-mmkv` v4.3.x + `react-native-nitro-modules`):** Uses v4 functional API `createMMKV({ id: 'distill-kv' })` and `.remove()` (NOT legacy `new MMKV()` / `.delete()`). Stores UI prefs, wake/sleep schedule, onboarding status, and cached Remote Config `blocked_nodes.json`.
+- **Encrypted Secrets (`expo-secure-store`):** Stores Groq API key, OpenRouter API key, and Strict Mode PIN hash (PBKDF2/SHA-256 salted hash — never plaintext).
+- **Critical Native State Bridge (`SharedPreferences`):**
+  - Android background services (`ShieldForegroundService`, `FrictionOverlayService`, `ReelsBlockerAccessibilityService`, `StrictModeGuard`, `BootCompletedReceiver`) run independently of the React Native JS runtime.
+  - SharedPreferences file name: `distill_shield_prefs` (`Context.MODE_PRIVATE`).
+  - Sync payload serialized as versioned JSON whenever any shield rule, wake/sleep First-60-Min lock, Focus Lock window, Strict Mode toggle, PIN hash, or `blocked_nodes.json` changes.
+  - In Phase 1, a strictly typed `NativeShieldBridge` adapter (`src/data/sync/native-shield-bridge.ts`) queues/persists the exact sync snapshot in MMKV and invokes the Kotlin Expo Module when available (graceful no-op on web/iOS/pre-Phase-4 builds).
+
+### Layer 3: Multilingual Voice-to-Plan AI Pipeline
+- **Audio Capture:** `expo-audio` (`58.0.x`, official SDK 58 successor to deprecated `expo-av`) configured for `16kHz Mono M4A` (AAC, 32kbps) for minimal payload size and fast Whisper ingestion.
+- **Speech-to-Text (STT):** Groq Audio Transcriptions API — `whisper-large-v3-turbo` with automatic fallback to `whisper-large-v3`. Auto language detection covering MSA Arabic, Egyptian Arabic dialect, English, and bilingual code-switching.
+- **Planner LLM:** Modular `AIProvider` abstraction (`GroqProvider`, `OpenRouterProvider`) with configurable API keys and model fallback. System prompt injects local time, existing day's tasks/blocks, remaining 20% buffer capacity, and detected language.
+- **Validation Guard:** Strict Zod v4 (`zod@4.6.x`) schema validation on LLM JSON output + 1 automatic repair/retry pass if malformed JSON or schema violation occurs.
+
+### Layer 4: Native Android Shield Engine (Kotlin + Expo Config Plugin)
+- `ShieldForegroundService` + `BootCompletedReceiver`: Minimal persistent notification; survives app kill and device reboot.
+- `UsageTrackerModule`: `UsageStatsManager` queries for accurate daily screen time & launch counts per package.
+- `FrictionOverlayService` (`SYSTEM_ALERT_WINDOW`): Opaque `#000000` 10-second breathing countdown overlay ("What is your exact intention?"), enforces daily open limits & per-session budgets, auto-minimizes on expiry.
+- `ReelsBlockerAccessibilityService` (`AccessibilityService`): Matches active `AccessibilityNodeInfo` against updatable `blocked_nodes.json` (bundled fallback + MMKV-cached Remote Config) and executes `GLOBAL_ACTION_BACK` exclusively on Reels/Shorts views in Instagram, YouTube, and Facebook.
+- `StrictModeGuard`: Intercepts Android Settings / App Info / Uninstall / Accessibility toggle screens during active Focus Lock or Strict Mode.
+- **Bidirectional Event Bus:** Emits `ON_REELS_BLOCKED`, `ON_SESSION_EXPIRED`, `ON_FRICTION_PASSED`, `ON_FRICTION_CANCELLED` to JS for `usage_events` persistence.
+
+---
+
+## 2. Core SQLite Schema (v1)
+
+```sql
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('highlight', 'secondary', 'backlog')),
+  block_type TEXT NOT NULL CHECK (block_type IN ('deep', 'shallow')),
+  estimated_minutes INTEGER NOT NULL DEFAULT 30 CHECK (estimated_minutes > 0),
+  start_time TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'done')),
+  date_iso TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS time_blocks (
+  id TEXT PRIMARY KEY NOT NULL,
+  date_iso TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('deep', 'shallow', 'buffer')),
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  linked_task_id TEXT,
+  FOREIGN KEY (linked_task_id) REFERENCES tasks(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS shield_rules (
+  package_name TEXT PRIMARY KEY NOT NULL,
+  app_label TEXT NOT NULL,
+  block_reels_only INTEGER NOT NULL DEFAULT 1 CHECK (block_reels_only IN (0, 1)),
+  daily_open_limit INTEGER NOT NULL DEFAULT 5 CHECK (daily_open_limit >= 0),
+  session_minutes_limit INTEGER NOT NULL DEFAULT 7 CHECK (session_minutes_limit >= 1),
+  allowed_window_start TEXT,
+  allowed_window_end TEXT,
+  is_enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+  id TEXT PRIMARY KEY NOT NULL,
+  package_name TEXT NOT NULL,
+  event_type TEXT NOT NULL CHECK (event_type IN ('open', 'friction_cancel', 'reels_blocked', 'session_expired')),
+  duration_sec INTEGER NOT NULL DEFAULT 0 CHECK (duration_sec >= 0),
+  timestamp INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS voice_sessions (
+  id TEXT PRIMARY KEY NOT NULL,
+  detected_language TEXT NOT NULL CHECK (detected_language IN ('ar', 'en', 'mixed')),
+  raw_transcript TEXT NOT NULL,
+  cleaned_transcript TEXT NOT NULL,
+  generated_plan_json TEXT NOT NULL,
+  applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1)),
+  created_at INTEGER NOT NULL
+);
+```
+
+Indexes:
+- `idx_tasks_date_role ON tasks(date_iso, role)`
+- `idx_time_blocks_date ON time_blocks(date_iso, start_time)`
+- `idx_usage_events_ts ON usage_events(timestamp DESC)`
+- `idx_usage_events_pkg_ts ON usage_events(package_name, timestamp DESC)`
+- `idx_voice_sessions_created ON voice_sessions(created_at DESC)`
+
+---
+
+## 3. DISTILL Brand Tokens (`DISTILL_COLORS` in `src/theme/tokens.ts`)
+
+### Dark Mode (Default)
+- `bg.primary`: `#0A0A0A`
+- `bg.surface`: `#141414`
+- `bg.elevated`: `#1C1C1E`
+- `bg.glass`: `rgba(20, 20, 20, 0.78)`
+- `border.subtle`: `#262626`
+- `border.strong`: `#3F3F46`
+- `text.primary`: `#FFFFFF`
+- `text.secondary`: `#A1A1AA`
+- `text.muted`: `#71717A`
+- `accent.focus`: `#C41E3A`
+- `accent.focusPressed`: `#9F1239`
+- `accent.focusSoft`: `rgba(196, 30, 58, 0.14)`
+- `accent.ai`: `#A855F7`
+- `accent.aiPressed`: `#9333EA`
+- `accent.aiSoft`: `rgba(168, 85, 247, 0.14)`
+- `status.success`: `#22C55E`
+- `status.warning`: `#F59E0B`
+- `status.danger`: `#EF4444`
+- `overlay.friction`: `#000000`
+
+### Light Mode
+- `bg.primary`: `#FFFFFF`
+- `bg.surface`: `#F5F5F7`
+- `bg.elevated`: `#EAEAEF`
+- `bg.glass`: `rgba(255, 255, 255, 0.82)`
+- `border.subtle`: `#E4E4E7`
+- `border.strong`: `#D4D4D8`
+- `text.primary`: `#0A0A0A`
+- `text.secondary`: `#52525B`
+- `text.muted`: `#71717A`
+- `accent.focus`: `#B91C32`
+- `accent.focusPressed`: `#9F1239`
+- `accent.focusSoft`: `rgba(185, 28, 50, 0.10)`
+- `accent.ai`: `#9333EA`
+- `accent.aiPressed`: `#7E22CE`
+- `accent.aiSoft`: `rgba(147, 51, 234, 0.10)`
+- `status.success`: `#16A34A`
+- `status.warning`: `#D97706`
+- `status.danger`: `#DC2626`
+- `overlay.friction`: `#000000`
+
+### Design Discipline
+- Strictly reserve `accent.focus` for Focus / Highlight / Lock / Strict Mode states and `accent.ai` for Voice / AI states. Zero decorative gradients.
+- Typography: `Inter` (Latin) + `Cairo` (Arabic), loaded statically via `expo-font`.
+- Full RTL/LTR mirroring via `I18nManager` + script-aware directional text helpers (`getTextDirection(text)`).
+
+---
+
+## 4. Verified SDK & Package Versions (as of Phase 0)
+- `expo`: `58.0.26`
+- `expo-sqlite`: `58.0.18`
+- `expo-audio`: `58.0.12` (replaces deprecated `expo-av` on SDK 58)
+- `react-native-mmkv`: `4.3.2` (+ `react-native-nitro-modules`)
+- `zustand`: `5.1.0`
+- `zod`: `4.6.7`
+
+---
+
+## 5. Voice-to-Plan JSON Schema Contract
+```json
+{
+  "detected_language": "ar | en | mixed",
+  "cleaned_transcript": "string",
+  "daily_highlight": {
+    "title": "string",
+    "estimated_minutes": 90,
+    "block_type": "deep_work",
+    "suggested_start_time": "HH:mm"
+  },
+  "secondary_tasks": [
+    {
+      "title": "string",
+      "estimated_minutes": 45,
+      "block_type": "deep_work | shallow_work",
+      "suggested_start_time": "HH:mm"
+    }
+  ],
+  "backlog": [
+    { "title": "string", "estimated_minutes": 30, "priority": "medium | low" }
+  ],
+  "recommended_lock_window": {
+    "start": "HH:mm",
+    "end": "HH:mm",
+    "reason": "string"
+  }
+}
+```
+Note on mapping between AI JSON and SQLite `tasks.block_type`:
+- `'deep_work'` -> `'deep'`
+- `'shallow_work'` -> `'shallow'`
+- Max 2 `secondary_tasks` enforced both by Zod schema (`.max(2)`) and `useTaskStore`.
