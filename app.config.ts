@@ -4,6 +4,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: 'DISTILL',
   slug: 'distill',
+  owner: 'mthhggdv',
   version: '1.0.0',
   orientation: 'portrait',
   icon: './assets/images/distill-logo.png',
@@ -57,6 +58,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   extra: {
     supportsRTL: true,
     forcesRTL: false,
+    eas: {
+      projectId: 'e6a0d972-724d-40bb-abdc-1c1e67874939',
+    },
   },
   experiments: {
     typedRoutes: true,
